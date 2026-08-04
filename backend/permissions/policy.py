@@ -15,6 +15,7 @@ class PolicyEngine:
     def __init__(self, config_path: str = None):
         self.allowed_paths: List[str] = []
         self.denied_paths: List[str] = []
+        self.read_only_paths: List[str] = []
 
         if config_path:
             self.load_config(config_path)
@@ -26,15 +27,23 @@ class PolicyEngine:
 
         fs_config = config.get("filesystem", {})
         self.allowed_paths = [
-            os.path.expanduser(p) for p in fs_config.get("allowed_paths", [])
+            os.path.realpath(os.path.expanduser(p)) for p in fs_config.get("allowed_paths", [])
         ]
         self.denied_paths = [
-            os.path.expanduser(p) for p in fs_config.get("denied_paths", [])
+            os.path.realpath(os.path.expanduser(p)) for p in fs_config.get("denied_paths", [])
+        ]
+        self.read_only_paths = [
+            os.path.realpath(os.path.expanduser(p)) for p in fs_config.get("read_only_paths", [])
         ]
 
     def _normalize_path(self, path: str) -> str:
-        """Normalize and expand a path."""
-        return os.path.normpath(os.path.expanduser(path))
+        """Normalize, expand and resolve symlinks for a path to prevent escape attacks."""
+        expanded = os.path.expanduser(path)
+        # Use realpath if file/dir exists or parent exists
+        try:
+            return os.path.realpath(expanded)
+        except Exception:
+            return os.path.normpath(expanded)
 
     def _is_under_path(self, target: str, base: str) -> bool:
         """Check if target is under base path (or is the base path itself).
@@ -76,6 +85,16 @@ class PolicyEngine:
                     "allowed": False,
                     "reason": f"Path '{path}' is in denied zone: {denied}",
                 }
+
+        # Check read-only paths for write actions
+        write_actions = {"delete_file", "move_file", "rename_file", "create_file", "write_file", "fileop"}
+        if any(act in action for act in write_actions):
+            for ro_path in self.read_only_paths:
+                if self._is_under_path(normalized, ro_path):
+                    return {
+                        "allowed": False,
+                        "reason": f"Path '{path}' is in read-only zone: {ro_path}",
+                    }
 
         # Check allowed paths
         if self.allowed_paths:

@@ -204,14 +204,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+import logging
+
+# Configure structured logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[logging.StreamHandler()]
+)
+logger = logging.getLogger("aegis")
+
 # Include routes
 app.include_router(router)
 
+# Global Exception Handler (RFC 7807 problem details format)
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    logger.error(f"Unhandled exception on {request.method} {request.url}: {exc}", exc_info=True)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "type": "about:blank",
+            "title": "Internal Server Error",
+            "status": 500,
+            "detail": str(exc),
+            "instance": str(request.url.path),
+        },
+    )
 
 # ─── Health check ───────────────────────────────────────
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "service": "Local Filesystem Agent"}
+    return {"status": "healthy", "service": "Local Filesystem Agent (AEGIS)"}
 
 
 if __name__ == "__main__":
@@ -219,4 +246,13 @@ if __name__ == "__main__":
 
     host = server_config.get("host", "0.0.0.0")
     port = server_config.get("port", 8000)
-    uvicorn.run("main:app", host=host, port=port, reload=True)
+    
+    # Configure reload to only watch Python source files, not data files
+    uvicorn.run(
+        "main:app", 
+        host=host, 
+        port=port, 
+        reload=True,
+        reload_includes=["*.py"],
+        reload_excludes=["**/data/**", "**/*.db*", "**/venv/**"],
+    )

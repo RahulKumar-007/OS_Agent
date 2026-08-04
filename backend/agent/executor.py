@@ -57,70 +57,58 @@ class Executor:
                 tool_name = step.get("tool", "")
                 args = step.get("args", {}).copy()  # Copy to avoid modifying original
 
-                # Replace placeholders like {{step_0}} or {step_0} with actual results from previous steps
+                # Advanced dot-notation placeholder replacement (e.g. {{step_0.path}}, {{step_0.results.0.path}})
                 depends_on = step.get("depends_on", [])
-                if depends_on:
-                    for dep_idx in depends_on:
-                        if dep_idx in step_outputs:
-                            # Support both {{step_N}} and {step_N} syntax
-                            placeholder_double = f"{{{{step_{dep_idx}}}}}"
-                            placeholder_single = f"{{step_{dep_idx}}}"
-                            dep_data = step_outputs[dep_idx]
-
-                            # Replace placeholders in all string arg values
-                            for key, value in args.items():
-                                if isinstance(value, str) and (
-                                    placeholder_double in value
-                                    or placeholder_single in value
-                                ):
-                                    # If the dependency result is a dict with a 'path' or first result, use that
-                                    replacement = None
-                                    if isinstance(dep_data, dict):
-                                        # Try common keys: direct path, result key, or first item in results array
-                                        replacement = dep_data.get(
-                                            "path"
-                                        ) or dep_data.get("result")
-                                        if not replacement and "results" in dep_data:
-                                            results_list = dep_data["results"]
-                                            if (
-                                                isinstance(results_list, list)
-                                                and results_list
-                                            ):
-                                                first_item = results_list[0]
-                                                if isinstance(first_item, dict):
-                                                    replacement = first_item.get(
-                                                        "path"
-                                                    ) or first_item.get("full_path")
-                                                else:
-                                                    replacement = str(first_item)
-                                    elif isinstance(dep_data, list) and dep_data:
-                                        # If it's a list, get first item's path
-                                        first = dep_data[0]
-                                        if isinstance(first, dict):
-                                            replacement = first.get(
-                                                "path"
-                                            ) or first.get("full_path")
+                if depends_on or any("step_" in str(v) for v in args.values()):
+                    import re as _re
+                    for key, val in list(args.items()):
+                        if isinstance(val, str) and "step_" in val:
+                            def replace_expr(match):
+                                expr = match.group(1).strip() # e.g. "step_0" or "step_0.path" or "step_0.results.0.path"
+                                parts = expr.split(".")
+                                if not parts or not parts[0].startswith("step_"):
+                                    return match.group(0)
+                                try:
+                                    s_idx = int(parts[0].replace("step_", ""))
+                                except ValueError:
+                                    return match.group(0)
+                                if s_idx not in step_outputs:
+                                    return match.group(0)
+                                
+                                curr = step_outputs[s_idx]
+                                if len(parts) > 1:
+                                    for sub_key in parts[1:]:
+                                        if isinstance(curr, dict):
+                                            curr = curr.get(sub_key)
+                                        elif isinstance(curr, list):
+                                            try:
+                                                idx = int(sub_key)
+                                                curr = curr[idx] if idx < len(curr) else None
+                                            except (ValueError, IndexError):
+                                                curr = None
                                         else:
-                                            replacement = str(first)
-                                    elif isinstance(dep_data, str):
-                                        replacement = dep_data
+                                            curr = None
+                                        if curr is None:
+                                            break
+                                else:
+                                    # Default fallback extraction logic if no dot-notation path given
+                                    if isinstance(curr, dict):
+                                        curr = curr.get("path") or curr.get("result") or curr
+                                    elif isinstance(curr, list) and curr:
+                                        first = curr[0]
+                                        curr = first.get("path") or first.get("full_path") if isinstance(first, dict) else str(first)
+                                
+                                return str(curr) if curr is not None else match.group(0)
 
-                                    if replacement:
-                                        # Replace both single and double brace versions
-                                        value = value.replace(
-                                            placeholder_double, str(replacement)
-                                        )
-                                        value = value.replace(
-                                            placeholder_single, str(replacement)
-                                        )
-                                        args[key] = value
+                            val_replaced = _re.sub(r"\{\{?\s*(step_\d+(?:\.[a-zA-Z0-9_]+)*)\s*\}?\}", replace_expr, val)
+                            args[key] = val_replaced
 
                 # Guard: if any placeholder is still unresolved, fail this step early
                 # rather than passing a literal "{{step_N}}" string to a tool.
                 import re as _re
                 unresolved = [
                     v for v in args.values()
-                    if isinstance(v, str) and _re.search(r'\{\{?step_\d+\}?\}', v)
+                    if isinstance(v, str) and _re.search(r'\{\{?step_\d+(?:\.[a-zA-Z0-9_]+)*\}?\}', v)
                 ]
                 if unresolved:
                     dep_indices = step.get("depends_on", [])
@@ -163,22 +151,14 @@ class Executor:
                 await db.commit()
 
                 # Policy check — validate only args that are real filesystem paths.
-                # We must NOT validate glob patterns (e.g. "**/*.pdf") or bare
-                # filenames just because they contain "/" or "~".
-                # Rule: a value is a "path" only if it resolves to an absolute path
-                # after expanduser (i.e. starts with "/" after expansion).
                 paths_to_check = []
                 for key, val in args.items():
                     if not isinstance(val, str) or not val.strip():
                         continue
                     expanded = os.path.expanduser(val)
-                    # Only treat as a real path if it starts with "/" (i.e. absolute)
                     if expanded.startswith("/"):
                         paths_to_check.append(expanded)
 
-                # For rename_file: new_name is a bare filename with no '/' so it
-                # would be skipped above, but the tool constructs a full destination
-                # path internally. Reconstruct it here so the policy can validate it.
                 if tool_name == "rename_file":
                     src = os.path.expanduser(args.get("path", ""))
                     new_name = args.get("new_name", "")
@@ -187,7 +167,6 @@ class Executor:
                             os.path.join(os.path.dirname(src), new_name)
                         )
                         paths_to_check.append(constructed_dest)
-                        # Also ensure source is included even if it has no '/' in raw form
                         if src not in paths_to_check:
                             paths_to_check.append(src)
 
@@ -233,71 +212,30 @@ class Executor:
                     )
                     continue
 
-                # Execute the tool
+                # Execute tool with step timeout protection (60s default)
+                import asyncio
+                step_timeout = step.get("timeout_seconds", 60.0)
                 try:
-                    tool_result: ToolResult = await tool.execute(args)
-
-                    status = "completed" if tool_result.success else "failed"
+                    tool_result: ToolResult = await asyncio.wait_for(
+                        tool.execute(args), timeout=float(step_timeout)
+                    )
+                except asyncio.TimeoutError:
+                    error_msg = f"Step timed out after {step_timeout} seconds"
                     await db.execute(
-                        """UPDATE executions
-                           SET status=?, result_json=?, completed_at=?
-                           WHERE id=?""",
-                        (
-                            status,
-                            json.dumps(tool_result.model_dump()),
-                            datetime.now().isoformat(),
-                            step_id,
-                        ),
+                        "UPDATE executions SET status='timeout', error=?, completed_at=? WHERE id=?",
+                        (error_msg, datetime.now().isoformat(), step_id),
                     )
                     await db.commit()
-
-                    total_files_affected.extend(tool_result.files_affected)
-
-                    # Store this step's output for dependent steps
-                    # Extract specific result key if specified.
-                    # Supports dot notation: "0.path" works on a list root,
-                    # "results.0.path" works on a dict root with a "results" list key.
-                    result_key = step.get("result_key")
-                    if result_key and tool_result.data is not None:
-                        extracted = tool_result.data
-                        for key_part in result_key.split("."):
-                            if isinstance(extracted, dict):
-                                extracted = extracted.get(key_part)
-                            elif isinstance(extracted, list):
-                                try:
-                                    idx = int(key_part)
-                                    extracted = (
-                                        extracted[idx] if idx < len(extracted) else None
-                                    )
-                                except (ValueError, IndexError):
-                                    extracted = None
-                            else:
-                                extracted = None
-                            if extracted is None:
-                                break
-                        step_outputs[i] = (
-                            extracted if extracted is not None else tool_result.data
-                        )
-                    else:
-                        step_outputs[i] = tool_result.data
-
-                    step_result = {
-                        "step_index": i,
-                        "tool": tool_name,
-                        "status": status,
-                        "message": tool_result.message,
-                        "data": tool_result.data,
-                        "files_affected": tool_result.files_affected,
-                    }
-                    results.append(step_result)
-
-                    if not tool_result.success:
-                        errors.append({"step": i, "error": tool_result.message})
-
-                    # Callback for real-time updates
-                    if on_step_complete:
-                        await on_step_complete(i, step_result)
-
+                    errors.append({"step": i, "error": error_msg})
+                    results.append(
+                        {
+                            "step_index": i,
+                            "tool": tool_name,
+                            "status": "timeout",
+                            "error": error_msg,
+                        }
+                    )
+                    continue
                 except Exception as e:
                     error_msg = str(e)
                     await db.execute(
@@ -314,6 +252,69 @@ class Executor:
                             "error": error_msg,
                         }
                     )
+                    continue
+
+                # Tool executed successfully, process results
+                status = "completed" if tool_result.success else "failed"
+                await db.execute(
+                    """UPDATE executions
+                       SET status=?, result_json=?, completed_at=?
+                       WHERE id=?""",
+                    (
+                        status,
+                        json.dumps(tool_result.model_dump()),
+                        datetime.now().isoformat(),
+                        step_id,
+                    ),
+                )
+                await db.commit()
+
+                total_files_affected.extend(tool_result.files_affected)
+
+                # Store this step's output for dependent steps
+                # Extract specific result key if specified.
+                # Supports dot notation: "0.path" works on a list root,
+                # "results.0.path" works on a dict root with a "results" list key.
+                result_key = step.get("result_key")
+                if result_key and tool_result.data is not None:
+                    extracted = tool_result.data
+                    for key_part in result_key.split("."):
+                        if isinstance(extracted, dict):
+                            extracted = extracted.get(key_part)
+                        elif isinstance(extracted, list):
+                            try:
+                                idx = int(key_part)
+                                extracted = (
+                                    extracted[idx] if idx < len(extracted) else None
+                                )
+                            except (ValueError, IndexError):
+                                extracted = None
+                        else:
+                            extracted = None
+                        if extracted is None:
+                            break
+                    step_outputs[i] = (
+                        extracted if extracted is not None else tool_result.data
+                    )
+                else:
+                    step_outputs[i] = tool_result.data
+
+                step_result = {
+                    "step_index": i,
+                    "tool": tool_name,
+                    "status": status,
+                    "message": tool_result.message,
+                    "data": tool_result.data,
+                    "files_affected": tool_result.files_affected,
+                }
+                results.append(step_result)
+
+                if not tool_result.success:
+                    errors.append({"step": i, "error": tool_result.message})
+
+                # Callback for real-time updates
+                if on_step_complete:
+                    await on_step_complete(i, step_result)
 
             end_time = datetime.now()
             duration = (end_time - start_time).total_seconds()

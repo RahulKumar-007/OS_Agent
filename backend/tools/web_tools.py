@@ -6,11 +6,13 @@ or dependencies are missing, keeping the rest of the agent fully offline-first.
 """
 
 import re
+from datetime import datetime
 from typing import Dict
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from cache.cache import search_cache
 from tools.base import Tool, ToolResult
 
 try:
@@ -53,6 +55,24 @@ class WebSearchTool(Tool):
                 return real
         return href
 
+    async def _search_engine(self, client: httpx.AsyncClient, query: str):
+        """Hit DuckDuckGo HTML; on empty result, retry a cleaned-up query."""
+        resp = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
+        resp.raise_for_status()
+        soup = BeautifulSoup(resp.text, "html.parser")
+        results = soup.select(".result")
+        if not results:
+            # Fallback: strip quotes/punctuation and retry once.
+            cleaned = re.sub(r"[^\w\s]", " ", query).strip()
+            if cleaned and cleaned != query:
+                resp = await client.get(
+                    "https://html.duckduckgo.com/html/", params={"q": cleaned}
+                )
+                resp.raise_for_status()
+                soup = BeautifulSoup(resp.text, "html.parser")
+                results = soup.select(".result")
+        return results
+
     async def execute(self, args: Dict) -> ToolResult:
         if not HAS_BS4:
             return ToolResult(
@@ -64,36 +84,53 @@ class WebSearchTool(Tool):
         if not query:
             return ToolResult(success=False, message="Query required")
 
+        cache_key = search_cache.make_key("web_search", query.lower(), str(max_results))
+        cached = await search_cache.get(cache_key)
+        if cached:
+            return ToolResult(
+                success=True,
+                data={**cached, "cached": True},
+                message=f"Found {len(cached['results'])} result(s) for '{query}' (cached)",
+            )
+
         try:
             async with httpx.AsyncClient(
                 timeout=10, headers={"User-Agent": USER_AGENT}
             ) as client:
-                resp = await client.get(
-                    "https://html.duckduckgo.com/html/", params={"q": query}
-                )
-                resp.raise_for_status()
+                results_nodes = await self._search_engine(client, query)
 
-            soup = BeautifulSoup(resp.text, "html.parser")
             results = []
-            for result in soup.select(".result")[: max_results * 2]:
+            for result in results_nodes[: max_results * 2]:
                 title_el = result.select_one(".result__a")
                 snippet_el = result.select_one(".result__snippet")
                 if not title_el:
                     continue
                 url = self._resolve_url(title_el.get("href", ""))
+                parsed_domain = urlparse(url).netloc
+                favicon_url = f"https://www.google.com/s2/favicons?domain={parsed_domain}&sz=32" if parsed_domain else ""
                 results.append(
                     {
                         "title": title_el.get_text(strip=True),
                         "url": url,
+                        "domain": parsed_domain,
+                        "favicon": favicon_url,
                         "snippet": snippet_el.get_text(strip=True) if snippet_el else "",
                     }
                 )
                 if len(results) >= max_results:
                     break
 
+            data = {
+                "query": query,
+                "results": results,
+                "count": len(results),
+                "cached": False,
+                "searched_at": datetime.utcnow().isoformat() + "Z",
+            }
+            await search_cache.set(cache_key, data)
             return ToolResult(
                 success=True,
-                data={"query": query, "results": results, "count": len(results)},
+                data=data,
                 message=f"Found {len(results)} result(s) for '{query}'",
             )
         except httpx.RequestError as e:

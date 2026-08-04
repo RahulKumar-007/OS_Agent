@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Dict
 
 from tools.base import Tool, ToolResult
+from tools.extraction_tools import extract_text_from_file
 
 
 class ListDirectoryTool(Tool):
@@ -128,8 +129,38 @@ class SearchFilesTool(Tool):
             return ToolResult(success=False, message=f"Path does not exist: {path}")
 
         try:
-            search_pattern = os.path.join(path, pattern)
-            matches = glob.glob(search_pattern, recursive=True)
+            import re
+            import pathlib
+            
+            # For case-insensitive matching on Linux, use pathlib with regex filter
+            has_letters = any(c.isalpha() for c in pattern)
+            
+            if has_letters and '**' in pattern:
+                # Recursive case-insensitive search
+                base_path = pathlib.Path(path)
+                
+                # Convert glob pattern to regex (case-insensitive)
+                # Escape special regex characters except glob wildcards
+                regex_pattern = re.escape(pattern)
+                # Unescape and convert glob wildcards to regex
+                regex_pattern = regex_pattern.replace(r'\*\*/', '(?:.*/)?')  # **/ -> optional subdirs
+                regex_pattern = regex_pattern.replace(r'\*\*', '.*?')       # ** -> match anything
+                regex_pattern = regex_pattern.replace(r'\*', '[^/]*')       # * -> match anything except /
+                regex_pattern = regex_pattern.replace(r'\?', '.')           # ? -> match single char
+                regex_pattern = '^' + regex_pattern + '$'
+                regex = re.compile(regex_pattern, re.IGNORECASE)
+                
+                matches = []
+                for file_path in base_path.rglob('*'):
+                    if file_path.is_file():
+                        relative = str(file_path.relative_to(base_path))
+                        if regex.match(relative):
+                            matches.append(str(file_path))
+            else:
+                # Standard glob for non-letter patterns
+                search_pattern = os.path.join(path, pattern)
+                matches = glob.glob(search_pattern, recursive=True)
+            
             results = []
             for match in matches:
                 try:
@@ -344,6 +375,8 @@ class ReadFileContentTool(Tool):
         "max_size": "(optional) Maximum file size in bytes to attempt reading. Default 1MB.",
     }
 
+    DOCUMENT_EXTENSIONS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}
+
     BINARY_EXTENSIONS = {
         ".png",
         ".jpg",
@@ -405,6 +438,29 @@ class ReadFileContentTool(Tool):
             )
 
         ext = os.path.splitext(path)[1].lower()
+        if ext in self.DOCUMENT_EXTENSIONS:
+            extraction = extract_text_from_file(path)
+            if extraction.get("text"):
+                return ToolResult(
+                    success=True,
+                    data={
+                        "path": path,
+                        "content": extraction["text"],
+                        "method": extraction.get("method", "extract"),
+                        "lines": extraction["text"].count("\n") + 1,
+                        "truncated": False,
+                        "size": os.path.getsize(path),
+                        "extension": ext,
+                    },
+                    message=f"Extracted {len(extraction['text'])} chars from {os.path.basename(path)} ({extraction.get('method', 'extract')})",
+                    files_affected=[path],
+                )
+            return ToolResult(
+                success=False,
+                message=f"Could not extract text from {ext}: {extraction.get('error', 'unknown error')}",
+                data={"binary": True, "extension": ext},
+            )
+
         if ext in self.BINARY_EXTENSIONS:
             return ToolResult(
                 success=False,

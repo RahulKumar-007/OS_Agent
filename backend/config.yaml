@@ -4,7 +4,7 @@ llm:
   # Supported providers: "lmstudio", "ollama", "openai_compatible"
   provider: "lmstudio"
   base_url: "http://localhost:1234/v1"
-  model: "gemma-3-4b-it"
+  model: "bonsai-27b"
   temperature: 0.3
   max_tokens: 4096
 

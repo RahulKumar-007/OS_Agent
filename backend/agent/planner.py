@@ -116,30 +116,52 @@ class Planner:
 
         messages.append({"role": "user", "content": user_input})
 
-        result = await self.llm.generate_json(messages)
+        # Retry loop for JSON plan generation and repair
+        max_attempts = 3
+        last_error = None
+        raw_response = ""
+        usage = {}
 
-        if result.get("error"):
-            return {
-                "success": False,
-                "error": result["error"],
-                "plan": None,
-            }
+        for attempt in range(max_attempts):
+            result = await self.llm.generate_json(messages)
+            if result.get("error"):
+                return {
+                    "success": False,
+                    "error": result["error"],
+                    "plan": None,
+                }
 
-        parsed = result.get("parsed")
-        if not parsed:
-            return {
-                "success": False,
-                "error": result.get("parse_error", "Failed to parse plan from LLM"),
-                "raw_response": result.get("content", ""),
-                "plan": None,
-            }
+            usage.update(result.get("usage", {}))
+            raw_response = result.get("content", "")
+            parsed = result.get("parsed")
 
-        # Validate plan structure
-        plan = self._validate_plan(parsed)
+            if parsed and isinstance(parsed, dict):
+                # Successfully parsed valid dict
+                plan = self._validate_plan(parsed)
+                return {
+                    "success": True,
+                    "plan": plan,
+                    "usage": usage,
+                }
+
+            last_error = result.get("parse_error", "Failed to parse valid JSON plan object")
+
+            # Add repair context for next attempt
+            messages.append({"role": "assistant", "content": raw_response})
+            messages.append({
+                "role": "user",
+                "content": (
+                    f"CRITICAL ERROR: Your response could not be parsed as valid JSON: {last_error}.\n"
+                    "Please re-output your plan adhering strictly to the JSON schema provided. "
+                    "Do NOT include markdown formatting or conversational text outside the JSON object."
+                )
+            })
+
         return {
-            "success": True,
-            "plan": plan,
-            "usage": result.get("usage", {}),
+            "success": False,
+            "error": f"Failed after {max_attempts} attempts. Last error: {last_error}",
+            "raw_response": raw_response,
+            "plan": None,
         }
 
     def _validate_plan(self, plan: Dict) -> Dict:

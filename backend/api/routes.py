@@ -96,7 +96,13 @@ async def chat(request: ChatRequest):
     plan_result = await planner.create_plan(request.message, context=context or None)
 
     if not plan_result["success"]:
-        raise HTTPException(status_code=500, detail=plan_result.get("error", "Planning failed"))
+        err_msg = plan_result.get("error", "Planning failed")
+        if "Cannot connect to LLM" in err_msg or "LLM error" in err_msg:
+            raise HTTPException(
+                status_code=503,
+                detail=f"LLM Offline: {err_msg}. Please ensure your local LLM server (LM Studio / Ollama) is running."
+            )
+        raise HTTPException(status_code=500, detail=err_msg)
 
     plan = plan_result["plan"]
 
@@ -431,6 +437,116 @@ async def web_scrape(request: WebScrapeRequest):
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
     return result.data
+
+
+class WebSynthesizeRequest(BaseModel):
+    query: str
+    max_results: Optional[int] = 4
+
+
+@router.post("/api/web/synthesize")
+async def web_synthesize(request: WebSynthesizeRequest):
+    """
+    Deep AI Research Synthesis:
+    Searches the web, scrapes top result contents, and synthesizes a structured report with source citations using the LLM.
+    """
+    search_tool = registry.get("web_search")
+    scrape_tool = registry.get("web_scrape")
+    if not search_tool or not scrape_tool:
+        raise HTTPException(status_code=503, detail="Web tools not available")
+    
+    # 1. Search web
+    search_res = await search_tool.execute({"query": request.query, "max_results": request.max_results or 4})
+    if not search_res.success:
+        raise HTTPException(status_code=400, detail=search_res.message)
+    
+    results = search_res.data.get("results", [])
+    if not results:
+        return {
+            "query": request.query,
+            "synthesis": f"No web search results found for '{request.query}'.",
+            "sources": [],
+            "scraped_count": 0,
+        }
+
+    # 2. Concurrently scrape top results
+    async def fetch_one(r):
+        try:
+            scr = await scrape_tool.execute({"url": r["url"], "max_length": 1500})
+            if scr.success:
+                return {
+                    "title": r.get("title", r["url"]),
+                    "url": r["url"],
+                    "domain": r.get("domain", ""),
+                    "snippet": r.get("snippet", ""),
+                    "text": scr.data.get("text", "")[:1200],
+                }
+        except Exception:
+            pass
+        return {
+            "title": r.get("title", r["url"]),
+            "url": r["url"],
+            "domain": r.get("domain", ""),
+            "snippet": r.get("snippet", ""),
+            "text": r.get("snippet", ""),
+        }
+
+    scraped_sources = await asyncio.gather(*[fetch_one(r) for r in results[:4]])
+
+    # 3. Build prompt for LLM synthesis
+    context_blocks = []
+    for i, s in enumerate(scraped_sources, 1):
+        context_blocks.append(f"Source [{i}]: {s['title']} ({s['url']})\nSnippet: {s['snippet']}\nContent excerpt:\n{s['text']}\n")
+
+    prompt = (
+        f"You are an AI research assistant. Synthesize a detailed, well-structured answer to the query based strictly on the provided web search sources.\n\n"
+        f"Query: \"{request.query}\"\n\n"
+        f"--- Web Sources ---\n" + "\n".join(context_blocks) + "\n\n"
+        f"Instructions:\n"
+        f"- Provide a comprehensive, clear synthesis with key findings, markdown formatting, bullet points, and citations in the format [1], [2] where appropriate.\n"
+        f"- Keep the tone professional, objective, and informative."
+    )
+
+    llm_resp = await llm_client.chat(messages=[{"role": "user", "content": prompt}], temperature=0.2)
+    synthesis_text = llm_resp.get("content") or "Synthesis could not be generated."
+
+    return {
+        "query": request.query,
+        "synthesis": synthesis_text,
+        "sources": scraped_sources,
+        "scraped_count": len(scraped_sources),
+    }
+
+
+class SaveToKBRequest(BaseModel):
+    title: str
+    content: str
+    url: Optional[str] = ""
+    tags: Optional[List[str]] = []
+    project: Optional[str] = "Web Imports"
+
+
+@router.post("/api/web/save-to-kb")
+async def save_web_to_kb(request: SaveToKBRequest):
+    """Import web research content directly into the personal Knowledge Base."""
+    try:
+        tags = request.tags or ["web-import"]
+        if "web" not in tags:
+            tags.append("web")
+        
+        full_content = request.content
+        if request.url:
+            full_content = f"Source URL: [{request.url}]({request.url})\n\n" + full_content
+            
+        note = await kb.create_note(
+            title=request.title,
+            content=full_content,
+            tags=tags,
+            project=request.project or "Web Imports",
+        )
+        return {"success": True, "note": note, "message": f"Saved '{request.title}' to Knowledge Base"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save to KB: {str(e)}")
 
 
 # ─── File Browser (Navigation MVP) ──────────────────────

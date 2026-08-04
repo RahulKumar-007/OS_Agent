@@ -97,3 +97,6 @@ test-results/
 *.swp
 *.swo
 *~
+
+# Databases and App Data
+backend/data/

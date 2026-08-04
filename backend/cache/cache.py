@@ -55,6 +55,24 @@ class TTLCache:
         async with self._lock:
             self._cache.pop(key, None)
 
+    async def invalidate_path(self, target_path: str) -> int:
+        """Invalidate all cache entries associated with or contained within target_path."""
+        async with self._lock:
+            norm_target = os.path.normpath(os.path.expanduser(target_path))
+            keys_to_del = []
+            for key in list(self._cache.keys()):
+                val, _ = self._cache[key]
+                if isinstance(val, dict) and "path" in val:
+                    val_path = os.path.normpath(val["path"])
+                    if val_path == norm_target or val_path.startswith(norm_target + os.sep):
+                        keys_to_del.append(key)
+                elif isinstance(val, list):
+                    # For folder listings or search arrays
+                    keys_to_del.append(key)
+            for k in keys_to_del:
+                self._cache.pop(k, None)
+            return len(keys_to_del)
+
     async def clear(self) -> None:
         async with self._lock:
             self._cache.clear()

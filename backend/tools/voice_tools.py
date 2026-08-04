@@ -107,17 +107,36 @@ def _transcribe_sync(path: str, model_size: str, language: Optional[str]) -> Dic
 # ── TTS helpers ───────────────────────────────────────────────────────────────
 
 def _tts_speak_sync(text: str, rate: int, volume: float, voice: str) -> Dict:
-    """Speak text aloud using pyttsx3 (blocking)."""
+    """Speak text aloud using local offline TTS engine (pyttsx3 / espeak-ng with JARVIS voice tuning)."""
+    # 1. Try pyttsx3
     try:
         import pyttsx3
         engine = pyttsx3.init()
-        engine.setProperty("rate", rate)
-        engine.setProperty("volume", volume)
-        if voice:
-            for v in engine.getProperty("voices"):
-                if voice.lower() in (v.id or "").lower() or voice.lower() in (v.name or "").lower():
-                    engine.setProperty("voice", v.id)
+        engine.setProperty("rate", rate or 165)
+        engine.setProperty("volume", volume or 1.0)
+        
+        target_voice = voice or "en-gb"
+        voices = engine.getProperty("voices")
+        selected_id = None
+        
+        # Priority 1: Match explicit target voice
+        for v in voices:
+            v_str = f"{v.id} {v.name}".lower()
+            if target_voice.lower() in v_str:
+                selected_id = v.id
+                break
+        
+        # Priority 2: Auto-select British male / RP voice profile for J.A.R.V.I.S.
+        if not selected_id:
+            for v in voices:
+                v_str = f"{v.id} {v.name}".lower()
+                if any(k in v_str for k in ("english_rp", "en-gb", "uk", "british", "george", "male")):
+                    selected_id = v.id
                     break
+        
+        if selected_id:
+            engine.setProperty("voice", selected_id)
+            
         engine.say(text)
         engine.runAndWait()
         engine.stop()
@@ -125,22 +144,22 @@ def _tts_speak_sync(text: str, rate: int, volume: float, voice: str) -> Dict:
     except ImportError:
         pass
 
-    # Fallback: espeak
-    if shutil.which("espeak") or shutil.which("espeak-ng"):
+    # 2. Fallback: espeak-ng with British Received Pronunciation (-v en-gb-x-rp)
+    if shutil.which("espeak-ng") or shutil.which("espeak"):
         cmd = shutil.which("espeak-ng") or "espeak"
-        args = [cmd, "-s", str(rate), "--", text]
+        args = [cmd, "-v", "en-gb-x-rp", "-s", str(rate or 165), "-p", "45", "--", text]
         r = subprocess.run(args, capture_output=True, timeout=30)
         if r.returncode == 0:
-            return {"success": True, "engine": "espeak", "chars": len(text)}
+            return {"success": True, "engine": "espeak-ng (en-gb-x-rp)", "chars": len(text)}
         return {"success": False, "error": r.stderr.decode(errors="replace")}
 
-    # Fallback: festival
+    # 3. Fallback: festival
     if shutil.which("festival"):
         r = subprocess.run(["festival", "--tts"], input=text.encode(), capture_output=True, timeout=30)
         if r.returncode == 0:
             return {"success": True, "engine": "festival", "chars": len(text)}
 
-    return {"success": False, "error": "No TTS engine found. Install pyttsx3, espeak, or festival."}
+    return {"success": False, "error": "No TTS engine found. Install pyttsx3, espeak-ng, or festival."}
 
 
 def _tts_save_sync(text: str, output: str, rate: int, voice: str) -> Dict:

@@ -12,18 +12,41 @@
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
         <link
-            href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800;900&family=Rajdhani:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+            href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Inter:wght@400;500;600&display=swap"
             rel="stylesheet"
         />
         <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.css" />
-        <link rel="stylesheet" href="styles.css" />
+        <link rel="stylesheet" href="styles.css?v=20260805" />
+        <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3/dist/cdn.min.js"></script>
     </head>
     <body>
-        <!-- Cinematic ambient background layers -->
-        <canvas id="bgCanvas" class="bg-canvas"></canvas>
-        <div class="bg-grid"></div>
-        <div class="bg-scanline"></div>
-        <div class="bg-vignette"></div>
+
+        <!-- ══ J.A.R.V.I.S. STARTUP OVERLAY & OPERATIONAL MODE SELECTOR ══ -->
+        <div class="jarvis-startup-overlay" id="jarvisStartupOverlay" x-data="startupMode()" x-show="visible">
+            <div class="startup-modal">
+                <div class="claude-logo-mark" style="margin-bottom:4px;">⟡</div>
+                <h2 class="startup-title">OS Agent</h2>
+                <p class="startup-subtitle">Select how you want to interact with your system</p>
+
+                <div class="startup-mode-cards">
+                    <div class="mode-card mode-hands-free" @click="selectMode('hands-free')">
+                        <div class="mode-icon">🎙️</div>
+                        <div class="mode-badge">RECOMMENDED</div>
+                        <h3>Hands-Free Voice</h3>
+                        <p>Offline Whisper STT &amp; local TTS. Continuous listening and hands-free approvals.</p>
+                        <button class="btn btn-primary" style="margin-top:4px;">Start Voice Mode</button>
+                    </div>
+
+                    <div class="mode-card mode-manual" @click="selectMode('manual')">
+                        <div class="mode-icon">💻</div>
+                        <div class="mode-badge secondary">CONSOLE</div>
+                        <h3>Manual Console</h3>
+                        <p>Text input, click approvals, and on-demand voice feedback.</p>
+                        <button class="btn" style="margin-top:4px;">Start Console</button>
+                    </div>
+                </div>
+            </div>
+        </div>
 
         <div id="app">
             <!-- Sidebar -->
@@ -31,24 +54,13 @@
                 <div class="sidebar-header">
                     <div class="logo">
                         <div class="logo-icon">
-                            <svg
-                                width="24"
-                                height="24"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                            >
-                                <path
-                                    d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
-                                />
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
                             </svg>
                         </div>
                         <div class="logo-text-wrap">
-                            <span class="logo-text">AEGIS</span>
-                            <span class="logo-subtext">FS INTELLIGENCE</span>
+                            <span class="logo-text">OS Agent</span>
+                            <span class="logo-subtext">Local AI System</span>
                         </div>
                     </div>
                     <button
@@ -244,263 +256,313 @@
             <!-- Main Content -->
             <main class="main-content">
 
-                <!-- ══ TOP VITALS TRAY ══ -->
+                <!-- Status Bar -->
                 <div class="vitals-tray" id="vitalsTray">
                     <div class="vt-item">
-                        <span class="vt-icon">⚡</span>
                         <span class="vt-label">CPU</span>
                         <div class="vt-bar-bg"><div class="vt-bar-fill" id="vtCpuBar" style="width:0%"></div></div>
                         <span class="vt-value" id="vtCpuVal">--%</span>
                     </div>
                     <div class="vt-sep"></div>
                     <div class="vt-item">
-                        <span class="vt-icon">🧠</span>
                         <span class="vt-label">RAM</span>
                         <div class="vt-bar-bg"><div class="vt-bar-fill" id="vtRamBar" style="width:0%"></div></div>
                         <span class="vt-value" id="vtRamVal">--%</span>
                     </div>
                     <div class="vt-sep"></div>
                     <div class="vt-item">
-                        <span class="vt-icon">💾</span>
                         <span class="vt-label">DISK</span>
                         <div class="vt-bar-bg"><div class="vt-bar-fill" id="vtDiskBar" style="width:0%"></div></div>
                         <span class="vt-value" id="vtDiskVal">--%</span>
                     </div>
                     <div class="vt-sep"></div>
                     <div class="vt-item">
-                        <span class="vt-icon">🌐</span>
-                        <span class="vt-label">NET ↓</span>
+                        <span class="vt-label">NET</span>
                         <span class="vt-value" id="vtNetVal">-- KB/s</span>
                     </div>
                     <div class="vt-sep"></div>
-                    <div class="vt-item">
-                        <span class="vt-icon">⏱</span>
-                        <span class="vt-label">UPTIME</span>
-                        <span class="vt-value" id="vtUptime">--</span>
+                    <div class="vt-item" id="vtLlmItem">
+                        <span class="vt-label">LLM</span>
+                        <span class="vt-value" id="vtLlmStatus">checking…</span>
                     </div>
                     <div class="vt-sep"></div>
-                    <div class="vt-item" id="vtLlmItem">
-                        <span class="vt-icon">🤖</span>
-                        <span class="vt-label">LLM</span>
-                        <span class="vt-value" id="vtLlmStatus">Checking…</span>
-                    </div>
+                    <!-- hidden uptime element for JS compatibility -->
+                    <span id="vtUptime" style="display:none"></span>
+                    <button class="jarvis-voice-pill" id="jarvisVoiceToggle" title="Toggle Voice Mode">
+                        <span class="j-icon">🎙</span>
+                        <span class="j-label" id="jarvisVoiceLabel">voice: off</span>
+                    </button>
                 </div>
 
                 <!-- Chat Page -->
-                <div class="page active" id="page-chat">
+                <div class="page active" id="page-chat" x-data="{}">
                     <div class="chat-container">
-                        <div class="chat-messages" id="chatMessages">
-                            <div class="welcome-message" id="aiHero">
-                                                            <div class="ai-core" id="aiCore">
-                                                                <canvas id="globeCanvas" class="ai-core-globe" width="280" height="280"></canvas>
-                                                                <div class="core-ring ring-1"></div>
-                                                                <div class="core-ring ring-2"></div>
-                                                                <div class="core-ring ring-3"></div>
-                                                                <div class="core-waveform" id="coreWaveform">
-                                                                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
-                                                                </div>
-                                                                <div class="core-center"></div>
-                                                            </div>
-                                                            <div class="hero-status" id="heroStatus">
-                                                                <span class="status-pulse-dot"></span>
-                                                                <span>SYSTEM READY — AWAITING COMMAND</span>
-                                                            </div>
-                                                            <h1>AEGIS</h1>
-                                                            <p>
-                                                                Autonomous filesystem intelligence, standing by.
-                                                                State your objective — I will construct a plan,
-                                                                present it for authorization, and execute with
-                                                                precision.
-                                                            </p>
-                                <div class="suggestions">
-                                    <button
-                                        class="suggestion-chip"
-                                        onclick="
-                                            useSuggestion(
-                                                'Organize my Downloads folder',
-                                            )
-                                        "
-                                    >
-                                        <svg
-                                            width="14"
-                                            height="14"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                        >
-                                            <path
-                                                d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"
-                                            />
-                                        </svg>
-                                        Organize my Downloads folder
-                                    </button>
-                                    <button
-                                        class="suggestion-chip"
-                                        onclick="
-                                            useSuggestion(
-                                                'Find all PDF files in Documents',
-                                            )
-                                        "
-                                    >
-                                        <svg
-                                            width="14"
-                                            height="14"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                        >
-                                            <circle cx="11" cy="11" r="8" />
-                                            <path d="m21 21-4.3-4.3" />
-                                        </svg>
-                                        Find all PDF files in Documents
-                                    </button>
-                                    <button
-                                        class="suggestion-chip"
-                                        onclick="
-                                            useSuggestion(
-                                                'Delete duplicate files in Downloads',
-                                            )
-                                        "
-                                    >
-                                        <svg
-                                            width="14"
-                                            height="14"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                        >
-                                            <path
-                                                d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
-                                            />
-                                        </svg>
-                                        Delete duplicate files in Downloads
-                                    </button>
-                                    <button
-                                        class="suggestion-chip"
-                                        onclick="
-                                            useSuggestion(
-                                                'List all files modified this week in Desktop',
-                                            )
-                                        "
-                                    >
-                                        <svg
-                                            width="14"
-                                            height="14"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                        >
-                                            <circle cx="12" cy="12" r="10" />
-                                            <polyline
-                                                points="12 6 12 12 16 14"
-                                            />
-                                        </svg>
-                                        List files modified this week
-                                    </button>
-                                </div>
+                        <!-- Voice HUD Strip -->
+                        <div class="jarvis-voice-hud-strip" id="jarvisVoiceHudStrip">
+                            <div class="hud-voice-status">
+                                <span class="hud-pulse-orb" id="hudVoiceOrb"></span>
+                                <span class="hud-status-text" id="hudVoiceStatusText">Voice ready</span>
                             </div>
+                            <div class="hud-speech-live" id="hudSpeechLive">
+                                <span class="hud-live-label">Transcript:</span>
+                                <span class="hud-live-text" id="hudLiveText">Awaiting voice input…</span>
+                            </div>
+                            <div class="hud-voice-controls">
+                                <button class="stark-voice-main-btn" id="jarvisContinuousMicBtn" title="Toggle continuous listening">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                                    <span id="continuousMicLabel">Start listening</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div
+                            class="chat-messages"
+                            id="chatMessages"
+                            x-effect="$nextTick(() => { const el = $el; el.scrollTop = el.scrollHeight; })"
+                        >
+                            <!-- Welcome Hero -->
+                            <template x-if="$store.chat.messages.length === 0 && !$store.chat.thinking && !$store.chat.executing">
+                                <div class="welcome-message" id="aiHero">
+                                    <span id="aiCore" style="display:none"></span>
+                                    <span id="heroStatus" style="display:none"></span>
+                                    <span id="heroStatusText" style="display:none"></span>
+                                    <span id="initJarvisVoiceBtn" style="display:none"></span>
+                                    <span id="initJarvisVoiceText" style="display:none"></span>
+                                    <span id="coreWaveform" style="display:none"></span>
+
+                                    <div class="claude-logo-mark">⟡</div>
+                                    <h1 class="welcome-title">OS Agent</h1>
+                                    <p class="welcome-subtitle">
+                                        A local AI assistant for your filesystem. Describe what you need
+                                        and the agent will plan, ask for approval, and execute safely.
+                                    </p>
+
+                                    <div class="suggestions">
+                                        <button class="suggestion-chip" @click="$store.chat.suggest('Organize my Downloads folder by file type')">
+                                            Organize my Downloads folder
+                                        </button>
+                                        <button class="suggestion-chip" @click="$store.chat.suggest('Find all PDF files in Documents')">
+                                            Find all PDFs in Documents
+                                        </button>
+                                        <button class="suggestion-chip" @click="$store.chat.suggest('Delete duplicate files in Downloads')">
+                                            Remove duplicate files
+                                        </button>
+                                        <button class="suggestion-chip" @click="$store.chat.suggest('Show me disk usage by folder in home directory')">
+                                            Show disk usage by folder
+                                        </button>
+                                        <button class="suggestion-chip" @click="$store.chat.suggest('Search for files modified in the last 7 days')">
+                                            Files modified last 7 days
+                                        </button>
+                                        <button class="suggestion-chip" @click="$store.chat.suggest('Create a backup of my Documents folder')">
+                                            Backup Documents folder
+                                        </button>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <!-- Messages -->
+                            <template x-for="(m, i) in $store.chat.messages" :key="'msg-' + i">
+                                <div>
+                                    <template x-if="m.kind === 'user'">
+                                        <div class="message user">
+                                            <div class="message-avatar"></div>
+                                            <div style="display:flex;flex-direction:column;">
+                                                <div class="message-content" x-text="m.text"></div>
+                                                <div class="message-meta" style="justify-content:flex-end">
+                                                    <span class="message-time" x-text="m.ts"></span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="m.kind === 'agent'">
+                                        <div class="message agent">
+                                            <div class="message-avatar"></div>
+                                            <div style="display:flex;flex-direction:column;">
+                                                <div class="message-content" x-text="m.text"></div>
+                                                <div class="message-meta">
+                                                    <span class="message-time" x-text="m.ts"></span>
+                                                    <span class="message-model-tag">AEGIS</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="m.kind === 'plan'">
+                                        <div class="plan-card">
+                                            <h3>📋 Execution Plan</h3>
+                                            <p class="plan-summary" x-text="m.plan?.summary || m.plan?.goal || ''"></p>
+                                            <div class="plan-steps">
+                                                <template x-for="(step, si) in (m.plan?.steps || [])" :key="'step-' + si">
+                                                    <div class="plan-step" :class="step.is_destructive ? 'step-destructive' : ''">
+                                                        <div class="step-number" x-text="si + 1"></div>
+                                                        <div class="step-info">
+                                                            <div class="step-tool" x-text="step.tool"></div>
+                                                            <div class="step-desc" x-text="step.description"></div>
+                                                        </div>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                            <template x-if="m.plan?.warnings?.length">
+                                                <div class="plan-warnings" x-text="'⚠️ ' + m.plan.warnings.join(' · ')"></div>
+                                            </template>
+                                            <div class="plan-actions">
+                                                <button class="btn btn-success" @click="$store.chat.approve(m.taskId)">✓ Approve &amp; Execute</button>
+                                                <button class="btn btn-danger" @click="$store.chat.reject(m.taskId)">✕ Reject</button>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    <template x-if="m.kind === 'report'">
+                                        <div class="report-card">
+                                            <h3 x-text="(m.report.status === 'completed' ? '✅ ' : '⚠️ ') + 'Execution Report'"></h3>
+                                            <div class="report-stats">
+                                                <div class="report-stat">
+                                                    <div class="stat-value success" x-text="m.report.completed_steps"></div>
+                                                    <div class="stat-label">Completed</div>
+                                                </div>
+                                                <div class="report-stat">
+                                                    <div class="stat-value danger" x-text="m.report.failed_steps"></div>
+                                                    <div class="stat-label">Failed</div>
+                                                </div>
+                                                <div class="report-stat">
+                                                    <div class="stat-value info" x-text="(m.report.synthesis && m.report.synthesis.total_results) || m.report.total_files_affected || 0"></div>
+                                                    <div class="stat-label" x-text="(m.report.synthesis && m.report.synthesis.total_results) ? 'Results' : 'Files Affected'"></div>
+                                                </div>
+                                                <div class="report-stat">
+                                                    <div class="stat-value" x-text="((m.report.duration_seconds || 0)).toFixed(1) + 's'"></div>
+                                                    <div class="stat-label">Duration</div>
+                                                </div>
+                                            </div>
+
+                                            <template x-if="m.report.synthesis && m.report.synthesis.summary">
+                                                <div class="synthesis-summary" x-text="m.report.synthesis.summary"></div>
+                                            </template>
+                                            <template x-if="m.report.synthesis && m.report.synthesis.notes">
+                                                <div class="synthesis-notes" x-text="'💡 ' + m.report.synthesis.notes"></div>
+                                            </template>
+                                            <template x-if="m.report.errors && m.report.errors.length">
+                                                <div class="plan-warnings">
+                                                    <template x-for="(e, ei) in m.report.errors" :key="'err-' + ei">
+                                                        <div x-text="e.error"></div>
+                                                    </template>
+                                                </div>
+                                            </template>
+
+                                            <template x-if="m.report.steps && m.report.steps.length">
+                                                <div class="report-steps">
+                                                    <template x-for="(step, si) in m.report.steps" :key="'rs-' + si">
+                                                        <div class="step-result" :class="step.status === 'completed' ? 'step-ok' : 'step-fail'">
+                                                            <div class="step-result-header">
+                                                                <span>
+                                                                    <span x-text="step.status === 'completed' ? '✅' : (step.status === 'denied' ? '🚫' : '❌')"></span>
+                                                                    <strong x-text="step.tool"></strong>
+                                                                </span>
+                                                                <span class="step-result-msg" x-text="step.message || step.error || ''"></span>
+                                                            </div>
+                                                            <template x-if="step.data">
+                                                                <div class="step-result-data" x-html="renderStepData(step.tool, step.data)"></div>
+                                                            </template>
+                                                        </div>
+                                                    </template>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+
+                            <!-- Thinking block -->
+                            <template x-if="$store.chat.thinking">
+                                <div class="thinking-block">
+                                    <div class="thinking-header">
+                                        <div class="thinking-icon" :class="$store.chat.thinking.done ? 'done' : ''">
+                                            <template x-if="$store.chat.thinking.done">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                                            </template>
+                                            <template x-if="!$store.chat.thinking.done">
+                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                                                    <circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
+                                                    <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+                                                    <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
+                                                    <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+                                                </svg>
+                                            </template>
+                                        </div>
+                                        <span class="thinking-title"
+                                            x-text="$store.chat.thinking.done ? ('Thought for ' + $store.chat.thinking.duration + 's') : 'Reasoning…'"></span>
+                                        <span class="thinking-toggle">Click to expand</span>
+                                        <svg class="thinking-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <polyline points="6 9 12 15 18 9"/>
+                                        </svg>
+                                    </div>
+                                    <div class="thinking-body">
+                                        <div class="thinking-body-inner">
+                                            <template x-for="(s, si) in ($store.chat.thinking.steps || [])" :key="'tk-' + si">
+                                                <div class="thinking-line">
+                                                    <div class="think-bullet done"></div>
+                                                    <div class="think-text"><span class="think-keyword" x-text="s.tool"></span> — <span class="think-tool" x-text="s.description"></span></div>
+                                                </div>
+                                            </template>
+                                            <template x-if="!$store.chat.thinking.done">
+                                                <div class="thinking-line">
+                                                    <div class="think-bullet active"></div>
+                                                    <div class="think-text">Parsing directive and consulting the tool registry…</div>
+                                                </div>
+                                            </template>
+                                        </div>
+                                        <div class="thinking-footer">
+                                            <span>AEGIS INFERENCE ENGINE</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </template>
+
+                            <!-- Executing indicator -->
+                            <template x-if="$store.chat.executing">
+                                <div class="message agent">
+                                    <div class="message-avatar"></div>
+                                    <div class="message-content">
+                                        <div class="typing-indicator"><span></span><span></span><span></span></div>
+                                    </div>
+                                </div>
+                            </template>
                         </div>
                         <div class="chat-input-area">
                             <div class="console-status-strip" id="consoleStatusStrip">
-                                <div class="mini-core" id="miniCore">
-                                    <span class="mini-core-ring"></span>
-                                    <span class="mini-core-dot"></span>
-                                </div>
-                                <span class="console-status-text" id="consoleStatusText">SYSTEM READY</span>
-                                <div class="mini-waveform" id="miniWaveform">
-                                    <span></span><span></span><span></span><span></span><span></span>
-                                </div>
+                                <span class="console-status-text" id="consoleStatusText">ready</span>
                             </div>
                             <div class="permission-selector">
-                                <select
-                                    id="permissionMode"
-                                    class="permission-dropdown"
-                                >
-                                    <option value="ask_each">
-                                        Ask each time
-                                    </option>
-                                    <option value="allow_session">
-                                        Allow all (this session)
-                                    </option>
-                                    <option value="allow_safe">
-                                        Allow safe ops only
-                                    </option>
+                                <select id="permissionMode" class="permission-dropdown">
+                                    <option value="ask_each">Ask each time</option>
+                                    <option value="allow_session">Allow all (this session)</option>
+                                    <option value="allow_safe">Allow safe ops only</option>
                                 </select>
                             </div>
-                            <form id="chatForm" class="chat-form">
+                            <form id="chatForm" class="chat-form" @submit.prevent="$store.chat.send()">
                                 <div class="input-wrapper">
-                                    <button
-                                        type="button"
-                                        class="voice-btn"
-                                        id="voiceBtn"
-                                        aria-label="Voice input"
-                                    >
-                                        <svg
-                                            width="18"
-                                            height="18"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                            stroke-linecap="round"
-                                            stroke-linejoin="round"
-                                        >
-                                            <path
-                                                d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"
-                                            />
-                                            <path
-                                                d="M19 10v2a7 7 0 0 1-14 0v-2"
-                                            />
-                                            <line
-                                                x1="12"
-                                                y1="19"
-                                                x2="12"
-                                                y2="23"
-                                            />
-                                            <line
-                                                x1="8"
-                                                y1="23"
-                                                x2="16"
-                                                y2="23"
-                                            />
+                                    <button type="button" class="voice-btn" id="voiceBtn" aria-label="Voice input">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                                            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+                                            <line x1="12" y1="19" x2="12" y2="23"/>
+                                            <line x1="8" y1="23" x2="16" y2="23"/>
                                         </svg>
                                     </button>
-                                    <span class="console-prompt">&gt;</span>
+                                    <span class="console-prompt">›</span>
                                     <textarea
                                         id="chatInput"
-                                        placeholder="Enter command or natural language directive..."
+                                        x-init="$store.chat.inputEl = $el"
+                                        placeholder="Ask anything about your filesystem…"
                                         rows="1"
                                         autofocus
+                                        @input="$store.chat.resizeInput($el)"
+                                        @keydown="$store.chat.chatKey($event)"
                                     ></textarea>
-                                    <button
-                                        type="submit"
-                                        class="send-btn"
-                                        id="sendBtn"
-                                        aria-label="Send message"
-                                    >
-                                        <svg
-                                            width="18"
-                                            height="18"
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                            stroke-linecap="round"
-                                            stroke-linejoin="round"
-                                        >
-                                            <line
-                                                x1="22"
-                                                y1="2"
-                                                x2="11"
-                                                y2="13"
-                                            />
-                                            <polygon
-                                                points="22 2 15 22 11 13 2 9 22 2"
-                                            />
+                                    <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                            <line x1="22" y1="2" x2="11" y2="13"/>
+                                            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
                                         </svg>
                                     </button>
                                 </div>
@@ -1135,41 +1197,179 @@
                 </div>
 
                 <!-- Web Intelligence Page -->
-                <div class="page" id="page-webintel">
+                <div class="page" id="page-webintel" x-data="webIntel()">
                     <div class="page-header">
-                        <h2>Web Intelligence</h2>
-                        <p class="page-subtitle">
-                            Search and retrieve information from the open web — requires an active internet connection
-                        </p>
-                    </div>
-                    <div class="webintel-content">
-                        <div class="webintel-search-bar">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                                <circle cx="11" cy="11" r="7" />
-                                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                            </svg>
-                            <input type="text" id="webSearchInput" placeholder="Query the open web..." />
-                            <button class="btn btn-primary" id="webSearchBtn">Scan</button>
+                        <div class="page-header-row">
+                            <div>
+                                <h2>Web Intelligence Hub</h2>
+                                <p class="page-subtitle">
+                                    Real-time web search, AI deep research synthesis, and article scraper
+                                </p>
+                            </div>
+                            <div class="webintel-tabs-nav">
+                                <button class="webintel-tab-btn" :class="{ active: activeTab === 'search' }" @click="setTab('search')">
+                                    <span>🌐 Instant Search</span>
+                                </button>
+                                <button class="webintel-tab-btn" :class="{ active: activeTab === 'synthesize' }" @click="setTab('synthesize')">
+                                    <span>🧠 AI Deep Research</span>
+                                </button>
+                                <button class="webintel-tab-btn" :class="{ active: activeTab === 'scrape' }" @click="setTab('scrape')">
+                                    <span>📄 Reader View</span>
+                                </button>
+                            </div>
                         </div>
-                        <div class="webintel-results" id="webSearchResults">
-                            <div class="empty-state">
-                                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    </div>
+
+                    <div class="webintel-content">
+                        <!-- TAB 1: Instant Search -->
+                        <div class="webintel-tab-pane" :class="{ active: activeTab === 'search' }">
+                            <div class="webintel-search-bar">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                     <circle cx="11" cy="11" r="7" />
                                     <line x1="21" y1="21" x2="16.65" y2="16.65" />
                                 </svg>
-                                <p>Awaiting query. Results will emerge from the network.</p>
+                                <input type="text" x-model="searchQuery" @keydown.enter="runSearch()" placeholder="Search the open web..." />
+                                <button class="btn btn-primary" @click="runSearch()" :disabled="searchLoading">
+                                    <span>Scan Web</span>
+                                </button>
+                            </div>
+                            <div class="webintel-results">
+                                <template x-if="searchLoading">
+                                    <div class="webintel-loading"><div class="loading-spinner"></div><span>Scanning the web for "<span x-text="searchQuery"></span>"…</span></div>
+                                </template>
+                                <template x-if="!searchLoading && searchResults.length === 0">
+                                    <div class="empty-state">
+                                        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                                            <circle cx="11" cy="11" r="7" />
+                                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                                        </svg>
+                                        <p x-text="searchMeta || 'Enter a search query above to fetch instant results from the network.'"></p>
+                                    </div>
+                                </template>
+                                <template x-if="!searchLoading && searchResults.length">
+                                    <div class="webintel-result-meta" x-text="searchMeta"></div>
+                                </template>
+                                <template x-for="(r, i) in searchResults" :key="r.url">
+                                    <div class="webintel-result-card" :style="'animation-delay:' + (i * 0.06) + 's'">
+                                        <div x-html="favicon(r.url)"></div>
+                                        <div class="result-body">
+                                            <a class="result-title" :href="r.url" target="_blank" rel="noopener" x-text="r.title || r.url"></a>
+                                            <div class="result-url" x-text="r.url"></div>
+                                            <div class="result-snippet" x-show="r.snippet" x-html="highlight(r.snippet, searchQuery)"></div>
+                                            <div class="result-actions">
+                                                <button class="btn btn-small btn-secondary" @click="scrapeResult(r.url)">📄 Read Full Page</button>
+                                                <button class="btn btn-small btn-primary" @click="saveToKb(r)">📚 Save to KB</button>
+                                                <button class="btn btn-small btn-ghost" @click="copyCitation(r)">📋 Copy Citation</button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </template>
                             </div>
                         </div>
 
-                        <div class="settings-card webintel-scrape-card">
-                            <div class="card-header">
-                                <h3>Direct Page Fetch</h3>
+                        <!-- TAB 2: AI Deep Research Synthesis -->
+                        <div class="webintel-tab-pane" :class="{ active: activeTab === 'synthesize' }">
+                            <div class="webintel-search-bar synth-bar">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 1 1 8-8 8 8 0 0 1-8 8z" />
+                                    <path d="M12 6v6l4 2" />
+                                </svg>
+                                <input type="text" x-model="synthQuery" @keydown.enter="runSynth()" placeholder="Ask a research question (e.g. 'What are the key features of Python 3.12?')" />
+                                <button class="btn btn-primary btn-glow" @click="runSynth()" :disabled="synthState === 'loading'">
+                                    <span>Synthesize AI Report</span>
+                                </button>
                             </div>
-                            <div class="webintel-scrape-form">
-                                <input type="text" id="webScrapeInput" placeholder="https://..." />
-                                <button class="btn btn-secondary" id="webScrapeBtn">Fetch</button>
+                            <div class="webintel-results">
+                                <template x-if="synthState === 'loading'">
+                                    <div class="synth-visualizer">
+                                        <div class="synth-scanline"></div>
+                                        <div class="synth-loading">
+                                            <div class="synth-loader-ring"></div>
+                                            <span>Deep-researching <strong x-text="synthQuery"></strong>…</span>
+                                        </div>
+                                        <div class="synth-status">searching web · scraping sources · synthesizing with AI</div>
+                                        <div class="synth-steps"><span class="synth-step"></span><span class="synth-step"></span><span class="synth-step"></span></div>
+                                    </div>
+                                </template>
+                                <template x-if="synthState === 'idle'">
+                                    <div class="empty-state">
+                                        <div class="synth-sparkle-icon">✨</div>
+                                        <p>Deep Research mode searches multiple sources, extracts page contents, and generates a structured synthesis with citations.</p>
+                                    </div>
+                                </template>
+                                <template x-if="synthState === 'error'">
+                                    <div class="empty-state"><p x-text="synthError"></p></div>
+                                </template>
+                                <template x-if="synthState === 'done'">
+                                    <div class="synth-report">
+                                        <div class="synth-report-head">
+                                            <span class="synth-sparkle-icon">🧠</span>
+                                            <div>
+                                                <div class="synth-report-query" x-text="synthData.query"></div>
+                                                <div class="synth-report-meta" x-text="'AI synthesis from ' + synthData.sources.length + ' live sources'"></div>
+                                            </div>
+                                            <button class="btn btn-small btn-primary" @click="saveSynthToKb()">📚 Save Report to KB</button>
+                                        </div>
+                                        <div class="synth-report-body" x-html="mdLite(synthData.synthesis)"></div>
+                                        <div class="synth-sources">
+                                            <div class="synth-sources-title">Sources</div>
+                                            <template x-for="(s, si) in synthData.sources" :key="s.url">
+                                                <div class="synth-source" @click="window.open(s.url, '_blank')">
+                                                    <span class="synth-source-idx" x-text="'[' + (si + 1) + ']'"></span>
+                                                    <div>
+                                                        <div class="synth-source-title" x-text="s.title"></div>
+                                                        <div class="synth-source-url" x-text="s.domain || s.url"></div>
+                                                    </div>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </div>
+                                </template>
                             </div>
-                            <div class="webintel-scrape-output" id="webScrapeOutput"></div>
+                        </div>
+
+                        <!-- TAB 3: Direct Reader Scraper -->
+                        <div class="webintel-tab-pane" :class="{ active: activeTab === 'scrape' }">
+                            <div class="settings-card webintel-scrape-card">
+                                <div class="card-header">
+                                    <h3>Direct Page Fetch &amp; Reader Mode</h3>
+                                </div>
+                                <div class="webintel-scrape-form">
+                                    <input type="text" x-model="scrapeUrl" @keydown.enter="runScrape()" placeholder="https://..." />
+                                    <button class="btn btn-secondary" @click="runScrape()" :disabled="scrapeLoading">Fetch Article</button>
+                                </div>
+                                <div class="webintel-scrape-output">
+                                    <template x-if="scrapeLoading">
+                                        <div class="webintel-loading"><div class="loading-spinner"></div><span>Fetching <span x-text="scrapeUrl"></span>…</span></div>
+                                    </template>
+                                    <template x-if="scrapeError">
+                                        <div class="webintel-scrape-error" x-text="scrapeError"></div>
+                                    </template>
+                                    <template x-if="scrapeData">
+                                        <div>
+                                            <div class="scrape-header">
+                                                <div class="scrape-title" x-text="scrapeData.title || scrapeUrl"></div>
+                                                <div class="scrape-meta"><a :href="scrapeData.url" target="_blank" rel="noopener" x-text="scrapeData.url"></a><template x-if="scrapeData.truncated"> · <em>truncated</em></template></div>
+                                                <div class="result-actions" style="margin-top:8px">
+                                                    <button class="btn btn-small btn-primary" @click="saveScrapeToKb()">📚 Save to KB</button>
+                                                    <button class="btn btn-small btn-ghost" @click="copyCitation({ title: scrapeData.title || scrapeUrl, url: scrapeData.url })">📋 Copy Citation</button>
+                                                </div>
+                                            </div>
+                                            <pre class="scrape-content" x-text="scrapeData.text || ''"></pre>
+                                            <template x-if="scrapeData.links && scrapeData.links.length">
+                                                <div class="scrape-links-section">
+                                                    <strong>Links extracted:</strong>
+                                                    <div class="scrape-links">
+                                                        <template x-for="l in scrapeData.links.slice(0, 10)" :key="l.url">
+                                                            <a :href="l.url" target="_blank" rel="noopener" class="scrape-link" x-text="l.text || l.url"></a>
+                                                        </template>
+                                                    </div>
+                                                </div>
+                                            </template>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1914,6 +2114,7 @@
 
         <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.js"></script>
         <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.js"></script>
+        <script src="alpine-components.js"></script>
         <script src="app.js"></script>
     </body>
 </html>

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Report Card Scroll Test</title>
+    <link rel="stylesheet" href="styles.css?v=20260731">
+    <style>
+        body {
+            padding: 20px;
+            background: #050810;
+        }
+    </style>
+</head>
+<body>
+    <h1 style="color: white;">Report Card Scroll Test</h1>
+    
+    <div class="report-card">
+        <h3>✅ Execution Report</h3>
+        <div class="report-stats">
+            <div class="report-stat">
+                <div class="stat-value success">1</div>
+                <div class="stat-label">Completed</div>
+            </div>
+            <div class="report-stat">
+                <div class="stat-value danger">0</div>
+                <div class="stat-label">Failed</div>
+            </div>
+        </div>
+        
+        <div class="results-table-wrap">
+            <table class="results-table">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Size</th>
+                        <th>Modified</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr><td>File 1</td><td>100 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 2</td><td>200 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 3</td><td>300 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 4</td><td>400 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 5</td><td>500 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 6</td><td>600 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 7</td><td>700 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 8</td><td>800 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 9</td><td>900 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 10</td><td>1000 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 11</td><td>1100 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 12</td><td>1200 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 13</td><td>1300 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 14</td><td>1400 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 15</td><td>1500 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 16</td><td>1600 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 17</td><td>1700 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 18</td><td>1800 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 19</td><td>1900 KB</td><td>2026-07-31</td></tr>
+                    <tr><td>File 20</td><td>2000 KB</td><td>2026-07-31</td></tr>
+                </tbody>
+            </table>
+        </div>
+        
+        <p style="color: white; margin-top: 20px;">
+            This box should be scrollable if height exceeds 600px.
+            Try scrolling inside this report-card container.
+        </p>
+    </div>
+    
+    <p style="color: white; margin-top: 20px;">
+        If you can scroll inside the gray box above, the CSS is working correctly.
+    </p>
+</body>
+</html>

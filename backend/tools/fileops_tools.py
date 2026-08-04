@@ -13,6 +13,7 @@ import fnmatch
 from datetime import datetime
 from typing import Dict
 from tools.base import Tool, ToolResult
+from cache.cache import metadata_cache, search_cache
 
 
 def _format_size(size_bytes: int) -> str:
@@ -50,6 +51,8 @@ class CreateFileTool(Tool):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 f.write(content)
+            await metadata_cache.invalidate_path(path)
+            await search_cache.clear()
             return ToolResult(
                 success=True,
                 message=f"Created file: {path}",

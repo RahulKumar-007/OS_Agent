@@ -245,7 +245,6 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
       else SystemMonitor.stop();
     }
     if (page === "terminal" && typeof TerminalModule !== "undefined") TerminalModule.init();
-    if (page === "webintel" && typeof WebIntel !== "undefined") WebIntel.init();
   });
 });
 
@@ -337,434 +336,6 @@ async function transcribeAudio(audioBlob) {
     "[Voice transcription would appear here - implement with Web Speech API or Whisper]";
 }
 
-// ─── Chat Form ──────────────────────────────────
-const chatForm = document.getElementById("chatForm");
-const chatInput = document.getElementById("chatInput");
-const chatMessages = document.getElementById("chatMessages");
-
-chatInput.addEventListener("input", () => {
-  chatInput.style.height = "auto";
-  chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + "px";
-});
-
-chatInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    chatForm.dispatchEvent(new Event("submit"));
-  }
-});
-
-chatForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const message = chatInput.value.trim();
-  if (!message) return;
-
-  // Clear welcome message
-  const welcome = document.querySelector(".welcome-message");
-  if (welcome) welcome.remove();
-
-  addMessage("user", message);
-  chatInput.value = "";
-  chatInput.style.height = "auto";
-
-  // Show thinking block (Claude Code style)
-  const thinkingEl = addThinkingBlock();
-  setAiState("thinking");
-
-  try {
-    const res = await fetch(`${API_BASE}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
-    });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      thinkingEl.remove();
-      addMessage("agent", `❌ Error: ${err.detail || "Failed to create plan"}`);
-      setAiState("idle");
-      return;
-    }
-
-    const data = await res.json();
-    currentTaskId = data.task_id;
-    currentPlan = data.plan;
-
-    // Mark thinking done, then show plan card
-    thinkingEl.markDone(data.plan?.steps || []);
-    setTimeout(() => {
-      addPlanCard(data.plan, data.task_id);
-      setAiState("speaking");
-      setTimeout(() => setAiState("idle"), 1600);
-    }, 600);
-  } catch (err) {
-    thinkingEl.remove();
-    setAiState("idle");
-    addMessage(
-      "agent",
-      `❌ Cannot connect to backend at ${API_BASE}. Make sure the server is running.`,
-    );
-  }
-});
-
-function useSuggestion(text) {
-  chatInput.value = text;
-  chatForm.dispatchEvent(new Event("submit"));
-}
-
-// ─── Message Rendering ─────────────────────────
-function formatTimestamp() {
-  const now = new Date();
-  return now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-}
-
-function addMessage(role, content) {
-  const div = document.createElement("div");
-  div.className = `message ${role}`;
-  const ts = formatTimestamp();
-  const metaHtml = role === 'agent'
-    ? `<div class="message-meta"><span class="message-time">${ts}</span><span class="message-model-tag">AEGIS</span></div>`
-    : `<div class="message-meta" style="justify-content:flex-end"><span class="message-time">${ts}</span></div>`;
-  div.innerHTML = `
-    <div class="message-avatar"></div>
-    <div style="display:flex;flex-direction:column;">
-      <div class="message-content">${escapeHtml(content)}</div>
-      ${metaHtml}
-    </div>
-  `;
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-  return div;
-}
-
-// ─── Thinking Block (Claude Code style) ──────────
-let _cachedToolCount = null;
-async function getToolCount() {
-  if (_cachedToolCount) return _cachedToolCount;
-  try {
-    const r = await fetch(`${API_BASE}/api/tools`);
-    const d = await r.json();
-    _cachedToolCount = (d.tools || []).length;
-  } catch { _cachedToolCount = 40; }
-  return _cachedToolCount;
-}
-
-const THINKING_STEPS = [
-  { delay: 0,    text: () => `<span class="think-keyword">Parsing</span> natural language directive...` },
-  { delay: 400,  text: () => `<span class="think-keyword">Querying</span> tool registry — <span class="think-tool">${_cachedToolCount || '40+'} tools</span> available` },
-  { delay: 900,  text: () => `<span class="think-keyword">Constructing</span> execution plan...` },
-  { delay: 1500, text: () => `<span class="think-keyword">Validating</span> step dependencies &amp; args` },
-  { delay: 2100, text: () => `<span class="think-keyword">Checking</span> policy constraints &amp; permission flags` },
-  { delay: 2700, text: () => `<span class="think-keyword">Finalizing</span> plan structure<span class="think-cursor"></span>` },
-];
-// Pre-warm tool count
-getToolCount();
-
-
-function addThinkingBlock() {
-  const block = document.createElement("div");
-  block.className = "thinking-block";
-  block.innerHTML = `
-    <div class="thinking-header" id="thinkHeader">
-      <div class="thinking-icon" id="thinkIcon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-          <circle cx="12" cy="12" r="5"/>
-          <line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/>
-          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
-          <line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/>
-          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
-        </svg>
-      </div>
-      <span class="thinking-title" id="thinkTitle">Reasoning…</span>
-      <span class="thinking-toggle">Click to expand</span>
-      <svg class="thinking-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <polyline points="6 9 12 15 18 9"/>
-      </svg>
-    </div>
-    <div class="thinking-body" id="thinkBody">
-      <div class="thinking-body-inner" id="thinkInner"></div>
-      <div class="thinking-footer">
-        <span>AEGIS INFERENCE ENGINE</span>
-        <span class="thinking-timer" id="thinkTimer">0.0s</span>
-      </div>
-    </div>
-  `;
-  chatMessages.appendChild(block);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-
-  const header = block.querySelector('#thinkHeader');
-  const body   = block.querySelector('#thinkBody');
-  const inner  = block.querySelector('#thinkInner');
-  const icon   = block.querySelector('#thinkIcon');
-  const title  = block.querySelector('#thinkTitle');
-  const toggle = block.querySelector('.thinking-toggle');
-  const timer  = block.querySelector('#thinkTimer');
-
-  // Toggle collapse
-  header.addEventListener('click', () => {
-    const collapsed = header.classList.toggle('collapsed');
-    body.classList.toggle('hidden', collapsed);
-    toggle.textContent = collapsed ? 'Click to expand' : 'Click to collapse';
-  });
-
-  // Stream thinking steps
-  const startTime = Date.now();
-  let timerInterval = setInterval(() => {
-    timer.textContent = ((Date.now() - startTime) / 1000).toFixed(1) + 's';
-  }, 100);
-
-  const addedLines = [];
-  THINKING_STEPS.forEach((step, i) => {
-    const t = setTimeout(() => {
-      // Mark previous line as done
-      if (i > 0 && addedLines[i - 1]) {
-        addedLines[i - 1].querySelector('.think-bullet').className = 'think-bullet done';
-        addedLines[i - 1].querySelector('.think-cursor')?.remove();
-      }
-      const line = document.createElement('div');
-      line.className = 'thinking-line';
-      line.style.animationDelay = '0s';
-      line.innerHTML = `
-        <div class="think-bullet active"></div>
-        <div class="think-text">${step.text()}</div>
-      `;
-      inner.appendChild(line);
-      inner.scrollTop = inner.scrollHeight;
-      chatMessages.scrollTop = chatMessages.scrollHeight;
-      addedLines.push(line);
-    }, step.delay);
-    block._timers = block._timers || [];
-    block._timers.push(t);
-  });
-
-  // Mark done
-  block.markDone = (planSteps) => {
-    clearInterval(timerInterval);
-    const finalTime = ((Date.now() - startTime) / 1000).toFixed(1);
-    timer.textContent = finalTime + 's';
-    // Stop all pending timers
-    (block._timers || []).forEach(t => clearTimeout(t));
-    // Mark last active bullet done
-    inner.querySelectorAll('.think-bullet.active').forEach(b => b.className = 'think-bullet done');
-    inner.querySelectorAll('.think-cursor').forEach(c => c.remove());
-    // Add final summary line
-    if (planSteps && planSteps.length > 0) {
-      const line = document.createElement('div');
-      line.className = 'thinking-line';
-      line.innerHTML = `
-        <div class="think-bullet done"></div>
-        <div class="think-text"><span class="think-keyword">Plan ready</span> — <span class="think-tool">${planSteps.length} step${planSteps.length !== 1 ? 's' : ''}</span> queued for execution</div>
-      `;
-      inner.appendChild(line);
-    }
-    icon.className = 'thinking-icon done';
-    icon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>`;
-    title.textContent = `Thought for ${finalTime}s`;
-    toggle.textContent = 'Click to collapse';
-    // Auto-collapse after short delay
-    setTimeout(() => {
-      header.classList.add('collapsed');
-      body.classList.add('hidden');
-      toggle.textContent = 'Click to expand';
-    }, 2200);
-  };
-
-  return block;
-}
-
-function addTypingIndicator() {
-  const div = document.createElement("div");
-  div.className = "message agent";
-  div.innerHTML = `
-        <div class="message-avatar"></div>
-        <div class="message-content">
-            <div class="typing-indicator"><span></span><span></span><span></span></div>
-        </div>
-    `;
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-  return div;
-}
-
-function addPlanCard(plan, taskId) {
-  const div = document.createElement("div");
-  div.className = "plan-card";
-
-  let stepsHtml = "";
-  (plan.steps || []).forEach((step, i) => {
-    stepsHtml += `
-            <div class="plan-step ${step.is_destructive ? "step-destructive" : ""}">
-                <div class="step-number">${i + 1}</div>
-                <div class="step-info">
-                    <div class="step-tool">${escapeHtml(step.tool)}</div>
-                    <div class="step-desc">${escapeHtml(step.description)}</div>
-                </div>
-            </div>`;
-  });
-
-  let warningsHtml = "";
-  if (plan.warnings && plan.warnings.length > 0) {
-    warningsHtml = `<div class="plan-warnings">⚠️ ${plan.warnings.map(escapeHtml).join("<br>")}</div>`;
-  }
-
-  // Auto-approve based on permission mode
-  const shouldAutoApprove =
-    permissionMode === "allow_session" ||
-    (permissionMode === "allow_safe" && !plan.has_destructive_steps);
-
-  if (shouldAutoApprove) {
-    div.innerHTML = `
-        <h3>📋 Execution Plan (Auto-approved)</h3>
-        <p class="plan-summary">${escapeHtml(plan.summary || plan.goal || "")}</p>
-        <div class="plan-steps">${stepsHtml}</div>
-        ${warningsHtml}
-        <div class="plan-actions">
-            <span class="auto-approve-badge">✨ Auto-executing (${permissionMode === "allow_session" ? "session allowed" : "safe ops only"})</span>
-        </div>
-    `;
-  } else {
-    div.innerHTML = `
-        <h3>📋 Execution Plan</h3>
-        <p class="plan-summary">${escapeHtml(plan.summary || plan.goal || "")}</p>
-        <div class="plan-steps">${stepsHtml}</div>
-        ${warningsHtml}
-        <div class="plan-actions">
-            <button class="btn btn-success" onclick="approvePlan('${taskId}')">✓ Approve & Execute</button>
-            <button class="btn btn-danger" onclick="rejectPlan('${taskId}')">✕ Reject</button>
-        </div>
-    `;
-  }
-
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-
-  if (shouldAutoApprove) {
-    setTimeout(() => approvePlan(taskId), 500);
-  }
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-}
-
-function addReportCard(report) {
-  const synthesis = report.synthesis;
-  const hasSynthesis = synthesis && synthesis.summary;
-
-  // ── Synthesized response (shown first) ──
-  if (hasSynthesis) {
-    const summaryDiv = document.createElement("div");
-    summaryDiv.className = "message agent";
-    summaryDiv.innerHTML = `
-            <div class="message-avatar">A</div>
-            <div class="message-content synthesis-summary">${escapeHtml(synthesis.summary)}</div>
-        `;
-    chatMessages.appendChild(summaryDiv);
-  }
-
-  // ── Main report card ──
-  const div = document.createElement("div");
-  div.className = "report-card";
-  const statusEmoji = report.status === "completed" ? "✅" : "⚠️";
-
-  // Filter badges
-  let filterBadges = "";
-  if (
-    hasSynthesis &&
-    synthesis.filters_applied &&
-    synthesis.filters_applied.length > 0
-  ) {
-    filterBadges = `
-            <div class="filter-badges">
-                <span class="filter-label">Filters:</span>
-                ${synthesis.filters_applied.map((f) => `<span class="filter-badge">${escapeHtml(f)}</span>`).join("")}
-            </div>`;
-  }
-
-  // Synthesized filtered data (priority display)
-  let filteredDataHtml = "";
-  if (hasSynthesis && synthesis.filtered_data) {
-    filteredDataHtml = renderStepData("synthesized", synthesis.filtered_data);
-  }
-
-  // Notes from synthesizer
-  let notesHtml = "";
-  if (hasSynthesis && synthesis.notes) {
-    notesHtml = `<div class="synthesis-notes">💡 ${escapeHtml(synthesis.notes)}</div>`;
-  }
-
-  // Raw step results (collapsible)
-  let rawStepsHtml = "";
-  if (report.steps && report.steps.length > 0) {
-    const rawId = "raw-" + Date.now();
-    let stepsContent = "";
-    report.steps.forEach((step) => {
-      const isOk = step.status === "completed";
-      const isDenied = step.status === "denied";
-      const stepStatus = isOk ? "✅" : isDenied ? "🚫" : "❌";
-      const statusClass = isOk ? "step-ok" : "step-fail";
-      let dataHtml = step.data ? renderStepData(step.tool, step.data) : "";
-      stepsContent += `
-                <div class="step-result ${statusClass}">
-                    <div class="step-result-header">
-                        <span>${stepStatus} <strong>${escapeHtml(step.tool)}</strong></span>
-                        <span class="step-result-msg">${escapeHtml(step.message || step.error || "")}</span>
-                    </div>
-                    ${dataHtml}
-                </div>`;
-    });
-
-    rawStepsHtml = `
-            <div class="raw-results-toggle">
-                <button class="btn btn-small btn-secondary" onclick="toggleRawResults('${rawId}')">
-                    ▶ Show raw tool output
-                </button>
-            </div>
-            <div class="raw-results-content" id="${rawId}" style="display:none;">
-                ${stepsContent}
-            </div>`;
-  }
-
-  div.innerHTML = `
-        <h3>${statusEmoji} Execution Report</h3>
-        <div class="report-stats">
-            <div class="report-stat">
-                <div class="stat-value success">${report.completed_steps}</div>
-                <div class="stat-label">Completed</div>
-            </div>
-            <div class="report-stat">
-                <div class="stat-value danger">${report.failed_steps}</div>
-                <div class="stat-label">Failed</div>
-            </div>
-            <div class="report-stat">
-                <div class="stat-value info">${hasSynthesis ? synthesis.total_results || report.total_files_affected : report.total_files_affected}</div>
-                <div class="stat-label">${hasSynthesis ? "Results" : "Files Affected"}</div>
-            </div>
-            <div class="report-stat">
-                <div class="stat-value">${report.duration_seconds?.toFixed(1) || "0"}s</div>
-                <div class="stat-label">Duration</div>
-            </div>
-        </div>
-        ${filterBadges}
-        ${filteredDataHtml}
-        ${notesHtml}
-        ${report.errors?.length > 0 ? `<div class="plan-warnings">Errors:<br>${report.errors.map((e) => escapeHtml(e.error)).join("<br>")}</div>` : ""}
-        ${rawStepsHtml}
-    `;
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-}
-
-function toggleRawResults(id) {
-  const el = document.getElementById(id);
-  const btn = el.previousElementSibling.querySelector("button");
-  if (el.style.display === "none") {
-    el.style.display = "block";
-    btn.textContent = "▼ Hide raw tool output";
-  } else {
-    el.style.display = "none";
-    btn.textContent = "▶ Show raw tool output";
-  }
-}
-
 async function openFile(path) {
   try {
     const response = await fetch(`${API_BASE}/api/open?path=${encodeURIComponent(path)}`, {
@@ -820,6 +391,35 @@ function renderStepData(tool, data) {
             </div>`;
   }
 
+  // Screenshot image
+  if (data.image_base64) {
+    return `
+            <div class="results-image"><img src="data:image/png;base64,${data.image_base64}" alt="${escapeHtml(data.name || "image")}" /></div>`;
+  }
+
+  // Primary extracted text (ocr_image, extract_document_text, read_file_content,
+  // describe_image, summarize_document, web_scrape, docker_logs, terminal, git_diff, ...)
+  const PRIMARY_TEXT_KEYS = [
+    "text", "content", "description", "summary", "explanation", "comparison",
+    "stdout", "output", "logs", "diff", "transcript", "body",
+  ];
+  const textKey = PRIMARY_TEXT_KEYS.find((k) => typeof data[k] === "string" && data[k]);
+  if (textKey) {
+    const meta = [];
+    if (data.name) meta.push(`📄 ${escapeHtml(data.name)}`);
+    if (data.confidence != null) meta.push(`confidence: ${data.confidence}%`);
+    if (data.text_length != null) meta.push(`${data.text_length} chars`);
+    if (data.word_count != null) meta.push(`${data.word_count} words`);
+    const metaLine = meta.length
+      ? `<div class="results-meta">${meta.join(" · ")}</div>`
+      : "";
+    const rest = renderGenericTree(data, { skip: new Set([textKey, "name", "confidence", "text_length", "word_count"]) });
+    return `
+            <div class="results-text-box"><pre>${escapeHtml(data[textKey])}</pre></div>
+            ${metaLine}
+            ${rest}`;
+  }
+
   // Duplicate detection results
   if (data.duplicate_groups) {
     if (data.duplicate_groups.length === 0) {
@@ -848,7 +448,7 @@ function renderStepData(tool, data) {
   }
 
   // File metadata
-  if (data.path && data.permissions) {
+  if (data.path && typeof data.permissions === "string") {
     return `
             <div class="results-metadata">
                 <div><strong>Path:</strong> ${escapeHtml(data.path)}</div>
@@ -869,7 +469,42 @@ function renderStepData(tool, data) {
     return `<div class="results-message">${escapeHtml(data)}</div>`;
   }
 
+  // Generic structured fallback — renders any remaining object/array so no
+  // tool output is ever silently dropped (git, docker, sqlite, processes, ...).
+  const tree = renderGenericTree(data);
+  if (tree) {
+    return `<div class="results-text-box"><div class="gen-tree">${tree}</div></div>`;
+  }
+
   return "";
+}
+
+// Recursively render arbitrary tool data as escaped key/value rows.
+function renderGenericTree(data, opts = {}, depth = 0) {
+  if (depth > 5) return `<span class="gen-muted">…</span>`;
+  const skip = opts.skip || new Set();
+
+  if (data == null) return `<span class="gen-muted">(empty)</span>`;
+  if (typeof data === "string") return escapeHtml(data);
+  if (typeof data === "number" || typeof data === "boolean") return escapeHtml(String(data));
+
+  if (Array.isArray(data)) {
+    if (data.length === 0) return `<span class="gen-muted">(empty)</span>`;
+    return data
+      .map((item, i) => `<div class="gen-item">${renderGenericTree(item, opts, depth + 1)}</div>`)
+      .join("");
+  }
+
+  return Object.entries(data)
+    .filter(([k]) => !skip.has(k))
+    .map(([k, v]) => {
+      const isObj = v && typeof v === "object";
+      const val = isObj
+        ? `<div class="gen-nested">${renderGenericTree(v, opts, depth + 1)}</div>`
+        : `<span class="gen-val">${renderGenericTree(v, opts, depth + 1)}</span>`;
+      return `<div class="gen-row"><span class="gen-key">${escapeHtml(k)}</span>${val}</div>`;
+    })
+    .join("");
 }
 
 function getFileIcon(name) {
@@ -926,54 +561,6 @@ function formatSize(bytes) {
   return (bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0) + " " + units[i];
 }
 
-// ─── Plan Actions ───────────────────────────────
-async function approvePlan(taskId) {
-  const typingEl = addTypingIndicator();
-  setAiState("executing");
-
-  try {
-    const res = await fetch(`${API_BASE}/api/approve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ task_id: taskId }),
-    });
-
-    typingEl.remove();
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      addMessage(
-        "agent",
-        `❌ Execution failed: ${err.detail || "Unknown error"}`,
-      );
-      setAiState("idle");
-      return;
-    }
-
-    const data = await res.json();
-    addReportCard(data.report);
-    setAiState("speaking");
-    setTimeout(() => setAiState("idle"), 1600);
-    loadSystemStatus();
-  } catch (err) {
-    typingEl.remove();
-    setAiState("idle");
-    addMessage("agent", `❌ Execution error: ${err.message}`);
-  }
-}
-
-async function rejectPlan(taskId) {
-  try {
-    await fetch(`${API_BASE}/api/reject/${taskId}`, { method: "POST" });
-    addMessage(
-      "agent",
-      "❌ Plan rejected. Let me know if you want to try something different.",
-    );
-  } catch (err) {
-    addMessage("agent", "❌ Failed to reject plan.");
-  }
-}
-
 // ─── History ────────────────────────────────────
 async function loadHistory() {
   const list = document.getElementById("historyList");
@@ -1022,20 +609,9 @@ async function viewTask(taskId) {
   try {
     const res = await fetch(`${API_BASE}/api/tasks/${taskId}`);
     const task = await res.json();
-
-    const welcome = document.querySelector(".welcome-message");
-    if (welcome) welcome.remove();
-
-    addMessage("user", task.user_input);
-
-    if (task.plan_json) {
-      addPlanCard(task.plan_json, task.id);
-    }
-    if (task.result_json) {
-      addReportCard(task.result_json);
-    }
+    Alpine.store("chat").showTask(task);
   } catch (err) {
-    addMessage("agent", "❌ Failed to load task details.");
+    Alpine.store("chat").showTask({ user_input: "", id: taskId });
   }
 }
 
@@ -1408,7 +984,7 @@ const SystemMonitor = (() => {
       updateNetwork(m.network, m.timestamp);
       updateGpu(m.gpu);
       updateUptime(m.uptime_seconds);
-      
+
       // Global Sidebar and Tray vitals
       const cpuPct = m.cpu.percent;
       const ramPct = m.memory.percent;
@@ -1567,7 +1143,7 @@ const SystemMonitor = (() => {
     const h = Math.floor((seconds % 86400) / 3600);
     const m = Math.floor((seconds % 3600) / 60);
     const str = `${d}d ${h}h ${m}m`;
-    
+
     const display = el("uptimeDisplay");
     if (display) display.textContent = str;
 
@@ -1811,141 +1387,6 @@ const TerminalModule = (() => {
   return { init };
 })();
 
-
-// ══════════════════════════════════════════════════
-// WEB INTEL MODULE
-// ══════════════════════════════════════════════════
-
-const WebIntel = (() => {
-  let initialized = false;
-
-  function init() {
-    if (initialized) return;
-    initialized = true;
-
-    const searchBtn = document.getElementById("webSearchBtn");
-    const searchInput = document.getElementById("webSearchInput");
-    const scrapeBtn = document.getElementById("webScrapeBtn");
-    const scrapeInput = document.getElementById("webScrapeInput");
-
-    if (searchBtn) {
-      searchBtn.addEventListener("click", () => runSearch());
-      searchInput?.addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
-    }
-    if (scrapeBtn) {
-      scrapeBtn.addEventListener("click", () => runScrape());
-      scrapeInput?.addEventListener("keydown", (e) => { if (e.key === "Enter") runScrape(); });
-    }
-  }
-
-  async function runSearch() {
-    const input = document.getElementById("webSearchInput");
-    const results = document.getElementById("webSearchResults");
-    const query = input?.value.trim();
-    if (!query || !results) return;
-
-    results.innerHTML = `<div class="webintel-loading"><div class="loading-spinner"></div><span>Scanning the web for "${escapeHtml(query)}"…</span></div>`;
-
-    const btn = document.getElementById("webSearchBtn");
-    if (btn) btn.disabled = true;
-
-    try {
-      const res = await fetch(`${API_BASE}/api/web/search`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, max_results: 8 }),
-      });
-      const data = await res.json();
-
-      if (!res.ok) {
-        results.innerHTML = `<div class="empty-state"><p>⚠️ ${escapeHtml(data.detail || "Search failed")}</p></div>`;
-        return;
-      }
-
-      if (!data.results?.length) {
-        results.innerHTML = `<div class="empty-state"><p>No results found for "${escapeHtml(query)}"</p></div>`;
-        return;
-      }
-
-      results.innerHTML = `
-        <div class="webintel-result-meta">Found ${data.count} result${data.count !== 1 ? "s" : ""} for <strong>"${escapeHtml(query)}"</strong></div>
-        ${data.results.map((r, i) => `
-          <div class="webintel-result-card" style="animation-delay:${i * 0.06}s">
-            <div class="result-favicon">🌐</div>
-            <div class="result-body">
-              <a class="result-title" href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.title || r.url)}</a>
-              <div class="result-url">${escapeHtml(r.url)}</div>
-              ${r.snippet ? `<div class="result-snippet">${escapeHtml(r.snippet)}</div>` : ""}
-              <div class="result-actions">
-                <button class="btn btn-small btn-secondary" onclick="WebIntel.scrapeUrl('${r.url.replace(/'/g, "\\'")}')">📄 Fetch Full Page</button>
-              </div>
-            </div>
-          </div>`).join("")}`;
-    } catch (e) {
-      results.innerHTML = `<div class="empty-state"><p>⚠️ Network error — is the backend running?</p></div>`;
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  async function runScrape(url) {
-    const input = document.getElementById("webScrapeInput");
-    const output = document.getElementById("webScrapeOutput");
-    const targetUrl = url || input?.value.trim();
-    if (!targetUrl || !output) return;
-
-    if (input && !url) {
-      // Update input if using manual entry
-    } else if (input) {
-      input.value = targetUrl;
-    }
-
-    output.innerHTML = `<div class="webintel-loading"><div class="loading-spinner"></div><span>Fetching ${escapeHtml(targetUrl)}…</span></div>`;
-
-    const btn = document.getElementById("webScrapeBtn");
-    if (btn) btn.disabled = true;
-
-    try {
-      const res = await fetch(`${API_BASE}/api/web/scrape`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: targetUrl, max_length: 8000 }),
-      });
-      const data = await res.json();
-
-      if (!res.ok) {
-        output.innerHTML = `<div class="webintel-scrape-error">⚠️ ${escapeHtml(data.detail || "Fetch failed")}</div>`;
-        return;
-      }
-
-      const linksHtml = data.links?.slice(0, 10).map(l =>
-        `<a href="${escapeHtml(l.url)}" target="_blank" rel="noopener" class="scrape-link">${escapeHtml(l.text || l.url)}</a>`
-      ).join("") || "";
-
-      output.innerHTML = `
-        <div class="scrape-header">
-          <div class="scrape-title">${escapeHtml(data.title || targetUrl)}</div>
-          <div class="scrape-meta"><a href="${escapeHtml(data.url)}" target="_blank" rel="noopener">${escapeHtml(data.url)}</a>${data.truncated ? " · <em>truncated</em>" : ""}</div>
-        </div>
-        <pre class="scrape-content">${escapeHtml(data.text || "")}</pre>
-        ${linksHtml ? `<div class="scrape-links-section"><strong>Links extracted:</strong><div class="scrape-links">${linksHtml}</div></div>` : ""}`;
-    } catch (e) {
-      output.innerHTML = `<div class="webintel-scrape-error">⚠️ Cannot reach backend</div>`;
-    } finally {
-      if (btn) btn.disabled = false;
-    }
-  }
-
-  function scrapeUrl(url) {
-    const input = document.getElementById("webScrapeInput");
-    const scrapeCard = document.querySelector(".webintel-scrape-card");
-    if (input) input.value = url;
-    if (scrapeCard) scrapeCard.scrollIntoView({ behavior: "smooth" });
-    runScrape(url);
-  }
-
-  return { init, scrapeUrl };
-})();
 
 // ══════════════════════════════════════════════════
 // FILE EXPLORER MODULE
@@ -2599,8 +2040,9 @@ const Explorer = (() => {
     el("filterSearchMode").addEventListener("change", updateFilterVisibility);
     updateFilterVisibility();
 
-    // Keyboard shortcut: / to focus search
+    // Global Keyboard Shortcuts
     document.addEventListener("keydown", (e) => {
+      // 1. Slash '/' key to focus explorer search when on explorer page
       if (
         e.key === "/" &&
         document.getElementById("page-explorer").classList.contains("active") &&
@@ -2609,6 +2051,21 @@ const Explorer = (() => {
       ) {
         e.preventDefault();
         el("explorerSearchInput").focus();
+      }
+
+      // 2. Ctrl+K or Cmd+K: Quick focus search anywhere
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        const navExplorer = document.getElementById("nav-explorer");
+        if (navExplorer) navExplorer.click();
+        setTimeout(() => el("explorerSearchInput")?.focus(), 50);
+      }
+
+      // 3. Escape key: Close open modals, popups or previews
+      if (e.key === "Escape") {
+        document.querySelectorAll(".modal.active, .popup.active, .overlay.active").forEach((m) => {
+          m.classList.remove("active");
+        });
       }
     });
 
@@ -3310,7 +2767,7 @@ async function voiceLoadStatus() {
     if (!r.ok) return;
     const stt = r.data.stt;
     const tts = r.data.tts;
-    
+
     let html = '';
     if (stt.available) {
         const eng = stt.faster_whisper ? 'faster-whisper' : 'openai-whisper';
@@ -3318,7 +2775,7 @@ async function voiceLoadStatus() {
     } else {
         html += `<span class="job-badge disabled">STT: Not installed</span>`;
     }
-    
+
     if (tts.available) {
         let engs = [];
         if (tts.pyttsx3) engs.push('pyttsx3');
@@ -3328,7 +2785,7 @@ async function voiceLoadStatus() {
     } else {
         html += `<span class="job-badge disabled">TTS: Not installed</span>`;
     }
-    
+
     const badges = document.getElementById('voiceStatusBadges');
     if (badges) badges.innerHTML = html;
 }
@@ -3341,11 +2798,11 @@ if (document.getElementById('page-voice')) {
 function voiceSwitchTab(tabId, btn) {
     document.querySelectorAll('.phase2-tab-panel[id^="voice-"]').forEach(el => el.style.display = 'none');
     document.getElementById('voice-' + tabId).style.display = 'block';
-    
+
     const btns = document.getElementById('voiceTabs').querySelectorAll('.phase2-tab');
     btns.forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
-    
+
     if (tabId === 'library' && document.getElementById('audioLibList').innerHTML === '—') {
         audioLibBrowse();
     }
@@ -3366,13 +2823,13 @@ async function voiceTranscribeFile() {
     const model = document.getElementById('voiceModel').value;
     const lang = document.getElementById('voiceLang').value.trim() || null;
     const saveTo = document.getElementById('voiceSaveTo').value.trim() || null;
-    
+
     const btn = document.getElementById('voiceTranscribeBtn');
     btn.disabled = true;
     btn.innerHTML = '<span class="typing-indicator"><span></span><span></span><span></span></span> Transcribing...';
-    
+
     document.getElementById('voiceTranscriptWrap').style.display = 'none';
-    
+
     try {
         let r;
         if (pathInput) {
@@ -3387,7 +2844,7 @@ async function voiceTranscribeFile() {
             fd.append('file', fileInput.files[0]);
             fd.append('model', model);
             if (lang) fd.append('language', lang);
-            
+
             const req = await fetch('/api/voice/transcribe-upload', {
                 method: 'POST',
                 body: fd
@@ -3398,7 +2855,7 @@ async function voiceTranscribeFile() {
             showToast('Please provide a file or path', 'error');
             return;
         }
-        
+
         if (r.ok) {
             const d = r.data;
             document.getElementById('voiceTranscriptMeta').innerHTML = `
@@ -3438,20 +2895,20 @@ function voiceSpeakTranscript() {
 async function voiceBatchTranscribe() {
     const path = document.getElementById('voiceBatchPath').value.trim();
     if (!path) { showToast('Directory path required', 'error'); return; }
-    
+
     const output_dir = document.getElementById('voiceBatchOutputDir').value.trim() || null;
     const model = document.getElementById('voiceBatchModel').value;
     const language = document.getElementById('voiceBatchLang').value.trim() || null;
     const recursive = document.getElementById('voiceBatchRecursive').checked;
-    
+
     const out = document.getElementById('voiceBatchOutput');
     out.innerHTML = 'Starting batch transcription...\nDepending on file count and length, this may take a while.\n';
-    
+
     const r = await apiFetch('/api/voice/batch-transcribe', {
         method: 'POST',
         body: JSON.stringify({ path, model, language, recursive, output_dir })
     });
-    
+
     if (r.ok) {
         const d = r.data;
         let html = `✅ Transcribed ${d.transcribed}/${d.total} files.\n\n`;
@@ -3472,17 +2929,17 @@ async function voiceBatchTranscribe() {
 async function ttsSpeak() {
     const text = document.getElementById('ttsSpeakText').value.trim();
     if (!text) { showToast('Text is required', 'error'); return; }
-    
+
     const rate = parseInt(document.getElementById('ttsSpeakRate').value) || 175;
     const volume = parseFloat(document.getElementById('ttsSpeakVolume').value) || 1.0;
     const voice = document.getElementById('ttsSpeakVoice').value.trim();
-    
+
     phase2Output('ttsSpeakResult', 'Speaking...');
     const r = await apiFetch('/api/voice/speak', {
         method: 'POST',
         body: JSON.stringify({ text, rate, volume, voice })
     });
-    
+
     if (r.ok) {
         phase2Output('ttsSpeakResult', `✅ Finished speaking via ${r.data.engine}.`);
     } else {
@@ -3493,17 +2950,17 @@ async function ttsSpeak() {
 async function ttsSaveFile() {
     const text = document.getElementById('ttsSaveText').value.trim();
     if (!text) { showToast('Text is required', 'error'); return; }
-    
+
     const output = document.getElementById('ttsSaveOutput').value.trim() || null;
     const rate = parseInt(document.getElementById('ttsSaveRate').value) || 175;
     const voice = document.getElementById('ttsSaveVoice').value.trim();
-    
+
     phase2Output('ttsSaveResult', 'Rendering audio...');
     const r = await apiFetch('/api/voice/save-speech', {
         method: 'POST',
         body: JSON.stringify({ text, output, rate, voice })
     });
-    
+
     if (r.ok) {
         phase2Output('ttsSaveResult', `✅ Saved to ${r.data.path} (${r.data.size} bytes) via ${r.data.engine}.`);
     } else {
@@ -3516,23 +2973,23 @@ async function audioLibBrowse() {
     const path = document.getElementById('audioLibPath').value.trim() || '~/Music';
     const recursive = document.getElementById('audioLibRecursive').checked;
     const include_video = document.getElementById('audioLibIncVideo').checked;
-    
+
     const container = document.getElementById('audioLibList');
     container.innerHTML = '<p style="color:var(--text-muted);padding:1rem">Searching...</p>';
     document.getElementById('audioInfoPanel').style.display = 'none';
-    
+
     const r = await apiFetch('/api/voice/list-audio', {
         method: 'POST',
         body: JSON.stringify({ path, recursive, include_video, include_audio: true })
     });
-    
+
     if (r.ok) {
         const files = r.data.files || [];
         if (!files.length) {
             container.innerHTML = '<p style="color:var(--text-muted);padding:1rem">No media files found.</p>';
             return;
         }
-        
+
         container.innerHTML = files.map(f => {
             const sizeMB = (f.size / 1024 / 1024).toFixed(1);
             const icon = f.type === 'video' ? '🎬' : '🎵';
@@ -3552,17 +3009,17 @@ async function audioLibInfo(filePath) {
     document.getElementById('audioInfoPanel').style.display = 'block';
     const content = document.getElementById('audioInfoContent');
     content.innerHTML = '<p style="color:var(--text-muted);font-size:0.85rem">Loading metadata...</p>';
-    
+
     const r = await apiFetch('/api/voice/audio-info', {
         method: 'POST',
         body: JSON.stringify({ path: filePath })
     });
-    
+
     if (r.ok) {
         const d = r.data;
         const dur = d.duration_seconds ? `${Math.floor(d.duration_seconds / 60)}:${String(Math.floor(d.duration_seconds % 60)).padStart(2, '0')}` : '?';
         const sizeMB = d.size_bytes ? (d.size_bytes / 1024 / 1024).toFixed(2) : '?';
-        
+
         // Tags
         let tagsHtml = '';
         if (d.tags && Object.keys(d.tags).length) {
@@ -3572,7 +3029,7 @@ async function audioLibInfo(filePath) {
             }
             tagsHtml += '</div>';
         }
-        
+
         // Streams
         let streamsHtml = '';
         if (d.audio_streams && d.audio_streams.length) {
@@ -3581,7 +3038,7 @@ async function audioLibInfo(filePath) {
         if (d.video_streams && d.video_streams.length) {
             streamsHtml += `<div style="margin-top:4px;font-size:0.8rem;color:var(--purple)">Video: ${d.video_streams.map(s => `${s.codec} (${s.width}x${s.height}, ${s.fps || '?'}fps)`).join(' | ')}</div>`;
         }
-        
+
         content.innerHTML = `
             <div style="font-weight:600;font-size:1rem;color:var(--ice);word-break:break-all">${escapeHtml(d.filename)}</div>
             <div style="font-family:var(--mono);font-size:0.8rem;color:var(--text-secondary);margin-top:4px">
@@ -3613,3 +3070,335 @@ function audioInfoSpeak() {
         ttsSpeak();
     }
 }
+
+// ═══════════════════════════════════════════════════════════
+// J.A.R.V.I.S. // STARK-TECH VOICE ASSISTANT ENGINE
+// ═══════════════════════════════════════════════════════════
+let jarvisVoiceEnabled = false;
+
+function getAdaptiveJarvisGreeting() {
+    const hour = new Date().getHours();
+    let timeGreeting = "Good day";
+    if (hour >= 5 && hour < 12) timeGreeting = "Good morning";
+    else if (hour >= 12 && hour < 17) timeGreeting = "Good afternoon";
+    else timeGreeting = "Good evening";
+
+    return `${timeGreeting}, Boss. JARVIS active. All security zones verified. How may I assist you today?`;
+}
+
+function speakJarvis(text) {
+    if (!('speechSynthesis' in window)) return;
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+
+    // Voice tuning for J.A.R.V.I.S. (calm, crisp, intelligent AI pitch)
+    utterance.pitch = 0.92;
+    utterance.rate = 1.02;
+    utterance.volume = 1.0;
+
+    const voices = window.speechSynthesis.getVoices();
+    // Prefer crisp British / English male voice for authentic J.A.R.V.I.S. cadence
+    const jarvisVoice = voices.find(v =>
+        (v.name.includes("Google UK English Male") || v.name.includes("Daniel") || v.name.includes("Oliver") || v.name.includes("Arthur")) && v.lang.startsWith("en")
+    ) || voices.find(v => v.lang.includes("en-GB")) || voices.find(v => v.lang.includes("en"));
+
+    if (jarvisVoice) {
+        utterance.voice = jarvisVoice;
+    }
+
+    utterance.onstart = () => {
+        setAiState("speaking");
+        const pill = document.getElementById("jarvisVoiceToggle");
+        const label = document.getElementById("jarvisVoiceLabel");
+        if (pill) pill.classList.add("active");
+        if (label) label.textContent = "J.A.R.V.I.S. SPEAKING…";
+    };
+
+    utterance.onend = () => {
+        setAiState("idle");
+        const label = document.getElementById("jarvisVoiceLabel");
+        if (label && jarvisVoiceEnabled) label.textContent = "J.A.R.V.I.S. VOICE: ON";
+        else if (label) label.textContent = "J.A.R.V.I.S. VOICE: OFF";
+    };
+
+    utterance.onerror = () => {
+        setAiState("idle");
+    };
+
+    window.speechSynthesis.speak(utterance);
+}
+
+function toggleJarvisVoiceMode(explicitGreeting = false) {
+    jarvisVoiceEnabled = !jarvisVoiceEnabled;
+    const pill = document.getElementById("jarvisVoiceToggle");
+    const label = document.getElementById("jarvisVoiceLabel");
+
+    if (jarvisVoiceEnabled || explicitGreeting) {
+        jarvisVoiceEnabled = true;
+        if (pill) pill.classList.add("active");
+        if (label) label.textContent = "J.A.R.V.I.S. VOICE: ON";
+        showToast("🎙️ J.A.R.V.I.S. Voice Mode Activated", "info");
+        speakJarvis(getAdaptiveJarvisGreeting());
+    } else {
+        if (pill) pill.classList.remove("active");
+        if (label) label.textContent = "J.A.R.V.I.S. VOICE: OFF";
+        window.speechSynthesis.cancel();
+        showToast("J.A.R.V.I.S. Voice Mode Standby", "info");
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+// CONTINUOUS HANDS-FREE VOICE ASSISTANT & COMMAND ENGINE
+// ═══════════════════════════════════════════════════════════
+let continuousVoiceActive = false;
+let continuousRecognition = null;
+let speechSilenceTimer = null;
+
+function toggleContinuousHandsFreeVoice() {
+    const btn = document.getElementById("jarvisContinuousMicBtn");
+    const label = document.getElementById("continuousMicLabel");
+    const hudStrip = document.getElementById("jarvisVoiceHudStrip");
+    const hudText = document.getElementById("hudVoiceStatusText");
+    const liveText = document.getElementById("hudLiveText");
+
+    if (!continuousVoiceActive) {
+        startContinuousVoice();
+    } else {
+        stopContinuousVoice();
+    }
+}
+
+function startContinuousVoice() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+        showToast("Web Speech API not supported in this browser. Please use Chrome/Edge.", "error");
+        return;
+    }
+
+    if (!jarvisVoiceEnabled) {
+        toggleJarvisVoiceMode(true);
+    }
+
+    continuousRecognition = new SpeechRecognition();
+    continuousRecognition.continuous = true;
+    continuousRecognition.interimResults = true;
+    continuousRecognition.lang = "en-US";
+
+    const btn = document.getElementById("jarvisContinuousMicBtn");
+    const label = document.getElementById("continuousMicLabel");
+    const hudStrip = document.getElementById("jarvisVoiceHudStrip");
+    const hudText = document.getElementById("hudVoiceStatusText");
+
+    continuousRecognition.onstart = () => {
+        continuousVoiceActive = true;
+        if (btn) btn.classList.add("recording");
+        if (label) label.textContent = "LISTENING (HANDS-FREE)";
+        if (hudStrip) hudStrip.classList.add("listening");
+        if (hudText) hudText.textContent = "J.A.R.V.I.S. VOICE: LISTENING…";
+        setAiState("listening");
+    };
+
+    continuousRecognition.onresult = (event) => {
+        let finalTranscript = "";
+        let interimTranscript = "";
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            const transcript = event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+                finalTranscript += transcript;
+            } else {
+                interimTranscript += transcript;
+            }
+        }
+
+        const currentSpeech = (finalTranscript || interimTranscript).trim();
+        const liveEl = document.getElementById("hudLiveText");
+        if (liveEl && currentSpeech) {
+            liveEl.textContent = `"${currentSpeech}"`;
+        }
+
+        const inputEl = document.getElementById("chatInput");
+        if (inputEl && currentSpeech) {
+            inputEl.value = currentSpeech;
+        }
+
+        // Voice Command Interception for Approval/Rejection
+        const lowerSpeech = currentSpeech.toLowerCase();
+        if (lowerSpeech.includes("execute") || lowerSpeech.includes("approve") || lowerSpeech.includes("confirm") || lowerSpeech.includes("run plan")) {
+            const approveBtn = document.querySelector(".btn-approve-plan");
+            if (approveBtn) {
+                speakJarvis("Executing plan now, Boss.");
+                approveBtn.click();
+                if (inputEl) inputEl.value = "";
+                return;
+            }
+        }
+        if (lowerSpeech.includes("cancel") || lowerSpeech.includes("reject") || lowerSpeech.includes("abort")) {
+            const rejectBtn = document.querySelector(".btn-reject-plan");
+            if (rejectBtn) {
+                speakJarvis("Plan aborted, Boss.");
+                rejectBtn.click();
+                if (inputEl) inputEl.value = "";
+                return;
+            }
+        }
+
+        // Auto-send directive after brief silence (1.4 seconds)
+        if (finalTranscript.trim().length > 3) {
+            clearTimeout(speechSilenceTimer);
+            speechSilenceTimer = setTimeout(() => {
+                const form = document.getElementById("chatForm");
+                if (form) {
+                    form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+                }
+            }, 1400);
+        }
+    };
+
+    continuousRecognition.onerror = (e) => {
+        console.warn("Speech error:", e.error);
+    };
+
+    continuousRecognition.onend = () => {
+        if (continuousVoiceActive) {
+            // Automatically restart to keep voice listening hands-free
+            setTimeout(() => {
+                if (continuousVoiceActive && continuousRecognition) {
+                    try { continuousRecognition.start(); } catch (err) {}
+                }
+            }, 400);
+        }
+    };
+
+    try {
+        continuousRecognition.start();
+    } catch (e) {
+        console.error("Failed to start speech recognition:", e);
+    }
+}
+
+function stopContinuousVoice() {
+    continuousVoiceActive = false;
+    if (continuousRecognition) {
+        continuousRecognition.stop();
+        continuousRecognition = null;
+    }
+    clearTimeout(speechSilenceTimer);
+
+    const btn = document.getElementById("jarvisContinuousMicBtn");
+    const label = document.getElementById("continuousMicLabel");
+    const hudStrip = document.getElementById("jarvisVoiceHudStrip");
+    const hudText = document.getElementById("hudVoiceStatusText");
+    const liveText = document.getElementById("hudLiveText");
+
+    if (btn) btn.classList.remove("recording");
+    if (label) label.textContent = "START HANDS-FREE VOICE MODE";
+    if (hudStrip) hudStrip.classList.remove("listening");
+    if (hudText) hudText.textContent = "J.A.R.V.I.S. VOICE ASSISTANT: READY";
+    if (liveText) liveText.textContent = '"Awaiting your voice command..."';
+    setAiState("idle");
+    showToast("Hands-free voice mode paused", "info");
+}
+
+function speakSuggestion(text) {
+    const chatInput = document.getElementById("chatInput");
+    if (chatInput) {
+        chatInput.value = text;
+    }
+    if (!jarvisVoiceEnabled) {
+        toggleJarvisVoiceMode(true);
+    } else {
+        speakJarvis(`Executing directive: ${text}`);
+    }
+    setTimeout(() => {
+        const form = document.getElementById("chatForm");
+        if (form) form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    }, 1000);
+}
+
+// Insert suggestion text into chat input without auto-submitting.
+// Replaced by the Alpine chat store's suggest(); kept as a no-op-safe global
+// for any legacy onclick references.
+function insertSuggestion(text) {
+    const chatInput = document.getElementById("chatInput");
+    if (chatInput) {
+        chatInput.value = text;
+        chatInput.focus();
+        chatInput.style.height = "auto";
+        chatInput.style.height = chatInput.scrollHeight + "px";
+    }
+}
+
+// ═══════════════════════════════════════════════════════════
+// INTELLIGENT SPOKEN SUMMARY SYNTHESIZER
+// ═══════════════════════════════════════════════════════════
+function synthesizeIntelligentSpokenSummary(type, payload) {
+    if (type === "plan") {
+        const steps = payload.steps || [];
+        const count = steps.length;
+        const goal = payload.summary || payload.goal || "your directive";
+        return `Boss, I have constructed an optimized ${count}-step plan to ${goal}. Shall I execute?`;
+    }
+    if (type === "execution") {
+        const completed = payload.completed_steps || 0;
+        const failed = payload.failed_steps || 0;
+        if (failed === 0) {
+            return `Execution complete, Boss. All ${completed} actions were executed successfully.`;
+        } else {
+            return `Execution finished, Boss. ${completed} steps succeeded, but ${failed} steps encountered an issue.`;
+        }
+    }
+    if (type === "error") {
+        return `Boss, the request encountered an issue: ${payload}.`;
+    }
+    return String(payload);
+}
+
+// 100% Offline Speech Synthesis Caller
+async function speakJarvisOffline(text) {
+    try {
+        setAiState("speaking");
+        const pill = document.getElementById("jarvisVoiceToggle");
+        const label = document.getElementById("jarvisVoiceLabel");
+        if (pill) pill.classList.add("active");
+        if (label) label.textContent = "J.A.R.V.I.S. SPEAKING…";
+
+        // Try local backend offline TTS endpoint first (/api/voice/speak)
+        const res = await apiFetch("/api/voice/speak", {
+            method: "POST",
+            body: JSON.stringify({ text: text, rate: 165, volume: 1.0, voice: "en-gb" })
+        });
+
+        if (!res.ok) {
+            // Fallback to local audio synthesis
+            speakJarvis(text);
+        } else {
+            setTimeout(() => {
+                setAiState("idle");
+                if (label && jarvisVoiceEnabled) label.textContent = "J.A.R.V.I.S. VOICE: ON";
+            }, 1200);
+        }
+    } catch (err) {
+        speakJarvis(text);
+    }
+}
+
+// Wire J.A.R.V.I.S. Voice & Arc Reactor
+document.addEventListener("DOMContentLoaded", () => {
+    const toggleBtn = document.getElementById("jarvisVoiceToggle");
+    const initBtn = document.getElementById("initJarvisVoiceBtn");
+    const contBtn = document.getElementById("jarvisContinuousMicBtn");
+    const aiCore = document.getElementById("aiCore");
+
+    if (toggleBtn) toggleBtn.addEventListener("click", () => toggleJarvisVoiceMode());
+    if (initBtn) initBtn.addEventListener("click", () => toggleJarvisVoiceMode(true));
+    if (contBtn) contBtn.addEventListener("click", () => toggleContinuousHandsFreeVoice());
+    if (aiCore) aiCore.addEventListener("click", () => toggleContinuousHandsFreeVoice());
+
+    if ('speechSynthesis' in window) {
+        window.speechSynthesis.onvoiceschanged = () => {
+            window.speechSynthesis.getVoices();
+        };
+    }
+});

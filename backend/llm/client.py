@@ -130,28 +130,45 @@ class LLMClient:
 
         content = result.get("content", "")
         if content:
-            try:
-                # Try to extract JSON from the response
-                parsed = json.loads(content)
+            parsed, parse_err = self._repair_and_parse_json(content)
+            if parsed is not None:
                 result["parsed"] = parsed
-            except json.JSONDecodeError:
-                # Try to find JSON in the response — match both objects {...} and arrays [...]
-                import re
-                # Strip markdown code fences first
-                clean = re.sub(r'```(?:json)?\s*', '', content).strip()
-                json_match = re.search(r'(\{[\s\S]*\}|\[[\s\S]*\])', clean)
-                if json_match:
-                    try:
-                        parsed = json.loads(json_match.group())
-                        result["parsed"] = parsed
-                    except json.JSONDecodeError:
-                        result["parsed"] = None
-                        result["parse_error"] = "Could not parse JSON from LLM response"
-                else:
-                    result["parsed"] = None
-                    result["parse_error"] = "No JSON found in LLM response"
+            else:
+                result["parsed"] = None
+                result["parse_error"] = parse_err or "Could not parse JSON from LLM response"
 
         return result
+
+    def _repair_and_parse_json(self, content: str):
+        """Clean and repair common LLM JSON output flaws (markdown fences, trailing commas, quotes)."""
+        import re
+
+        # 1. Strip markdown fences
+        clean = re.sub(r"```(?:json)?\s*", "", content, flags=re.IGNORECASE).strip()
+        clean = re.sub(r"```\s*$", "", clean).strip()
+
+        # 2. Try direct JSON load
+        try:
+            return json.loads(clean), None
+        except json.JSONDecodeError:
+            pass
+
+        # 3. Extract JSON object or array structure via regex
+        json_match = re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", clean)
+        if json_match:
+            candidate = json_match.group()
+            try:
+                return json.loads(candidate), None
+            except json.JSONDecodeError:
+                # 4. Attempt common repairs: remove trailing commas, fix unescaped control chars
+                repaired = re.sub(r",\s*([\}\]])", r"\1", candidate)  # Trailing commas
+                repaired = re.sub(r"[\x00-\x1f](?![nrth])", "", repaired)  # Control chars
+                try:
+                    return json.loads(repaired), None
+                except json.JSONDecodeError as err:
+                    return None, f"JSON decode error after repair: {str(err)}"
+
+        return None, "No valid JSON structure found in LLM response"
 
     async def health_check(self) -> Dict:
         """Check if the LLM server is reachable and responsive."""

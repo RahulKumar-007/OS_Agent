@@ -20,13 +20,15 @@ from typing import Dict, List, Optional
 
 import aiosqlite
 
-KB_DIR  = os.path.join(os.path.expanduser("~"), ".jarvis", "knowledge_base")
-DB_PATH = os.path.join(os.path.expanduser("~"), ".jarvis", "kb_index.db")
+DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
+KB_DIR  = os.path.join(DATA_DIR, "knowledge_base")
+DB_PATH = os.path.join(DATA_DIR, "kb_index.db")
 
 
 # ── DB ────────────────────────────────────────────────────────────────────────
 
 async def init_kb_db():
+    os.makedirs(DATA_DIR, exist_ok=True)
     os.makedirs(KB_DIR, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript("""

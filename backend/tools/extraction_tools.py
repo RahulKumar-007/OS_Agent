@@ -2,6 +2,7 @@
 Document text extraction tools.
 Extracts text from: PDF, DOCX, XLSX, PPTX, images (OCR), text/code files.
 """
+import asyncio
 import os
 import subprocess
 import tempfile
@@ -9,16 +10,7 @@ import re
 from datetime import datetime
 from typing import Dict, Optional
 from tools.base import Tool, ToolResult
-
-
-def _format_size(size_bytes: int) -> str:
-    if size_bytes == 0:
-        return "0 B"
-    for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if size_bytes < 1024:
-            return f"{size_bytes:.1f} {unit}" if unit != "B" else f"{size_bytes} B"
-        size_bytes /= 1024
-    return f"{size_bytes:.1f} PB"
+from tools.common import format_size as _format_size
 
 
 # -- Detect available backends --
@@ -284,6 +276,9 @@ class ExtractDocumentTextTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         max_pages = int(args.get("max_pages", 20))
         ocr_language = args.get("ocr_language", "eng")
@@ -344,6 +339,9 @@ class BatchExtractTextTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         recursive = args.get("recursive", True)
         extensions_str = args.get("extensions", "")

@@ -5,8 +5,10 @@ Every action goes through the Policy Engine first.
 Generates execution logs for audit/rollback.
 """
 
+import asyncio
 import json
 import os
+import re
 import uuid
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -19,9 +21,96 @@ from tools.base import ToolRegistry, ToolResult
 class Executor:
     """Executes approved plans step by step."""
 
+    _PATH_ARG_KEYS = {
+        "path", "source", "target", "sources", "output", "output_path",
+        "output_dir", "target_dir", "source_dir", "database", "cwd",
+        "file_path", "directory", "original_path",
+    }
+    _SHELL_PATH_RE = re.compile(r'(?<![:\w])((?:~|\.{1,2})?/[^\s"\'`;|&<>()]+|~(?:/[^\s"\'`;|&<>()]*)?)')
+
     def __init__(self, tool_registry: ToolRegistry, policy_engine: PolicyEngine):
         self.tools = tool_registry
         self.policy = policy_engine
+
+    @classmethod
+    def _extract_paths_from_args(cls, tool_name: str, args: Dict) -> List[str]:
+        """Recursively extract filesystem paths from string, list, dict, and shell-command args."""
+        paths: List[str] = []
+
+        def _add_path(raw: str):
+            expanded = os.path.expanduser(raw.strip())
+            if not expanded.startswith("/"):
+                expanded = os.path.abspath(expanded)
+            if expanded not in paths:
+                paths.append(expanded)
+
+        def _walk(val, key: str = ""):
+            if isinstance(val, str):
+                s = val.strip()
+                if not s:
+                    return
+                if s.startswith("/") or s.startswith("~"):
+                    _add_path(s)
+                elif key in cls._PATH_ARG_KEYS:
+                    _add_path(s)
+            elif isinstance(val, (list, tuple)):
+                for item in val:
+                    _walk(item, key=key)
+            elif isinstance(val, dict):
+                for k, v in val.items():
+                    _walk(v, key=str(k))
+
+        _walk(args)
+
+        if tool_name in ("terminal_session", "docker_exec"):
+            cmd = str(args.get("command") or "")
+            for match in cls._SHELL_PATH_RE.findall(cmd):
+                if match == "/dev/null":
+                    continue
+                _add_path(match)
+
+        if tool_name == "rename_file":
+            src = os.path.expanduser(str(args.get("path", "")))
+            new_name = str(args.get("new_name", ""))
+            if src and new_name:
+                constructed_dest = os.path.normpath(
+                    os.path.join(os.path.dirname(src), new_name)
+                )
+                if constructed_dest not in paths:
+                    paths.append(constructed_dest)
+                if src not in paths:
+                    paths.append(src)
+
+        return paths
+
+    @staticmethod
+    def _build_inverse_action(tool_name: str, args: Dict, existed_before: bool) -> Optional[tuple]:
+        """Compute an inverse (tool, args) pair for reversible filesystem mutations."""
+        if tool_name == "move_file":
+            src = os.path.expanduser(args.get("source", ""))
+            dst = os.path.expanduser(args.get("target", ""))
+            if src and dst:
+                actual_dst = os.path.join(dst, os.path.basename(src)) if os.path.isdir(dst) and not dst.endswith(os.path.basename(src)) else dst
+                return ("move_file", {"source": actual_dst, "target": src})
+        elif tool_name == "rename_file":
+            src = os.path.expanduser(args.get("path", ""))
+            new_name = args.get("new_name", "")
+            if src and new_name:
+                new_path = os.path.join(os.path.dirname(src), new_name)
+                return ("rename_file", {"path": new_path, "new_name": os.path.basename(src)})
+        elif tool_name == "create_file" and not existed_before:
+            path = os.path.expanduser(args.get("path", ""))
+            if path:
+                return ("delete_file", {"path": path})
+        elif tool_name == "copy_file" and not existed_before:
+            dst = os.path.expanduser(args.get("target", ""))
+            if dst:
+                return ("delete_file", {"path": dst})
+        elif tool_name == "trash_file":
+            path = os.path.expanduser(args.get("path", ""))
+            if path:
+                return ("restore_from_trash", {"action": "restore", "original_path": path})
+        return None
 
     async def execute_plan(
         self,
@@ -44,14 +133,15 @@ class Executor:
         results = []
         total_files_affected = []
         errors = []
+        reversible_steps = 0
         start_time = datetime.now()
 
         # Store results from previous steps for result chaining
         step_outputs = {}  # {step_index: result_data}
 
-        db = await get_db()
-
+        db = None
         try:
+            db = await get_db()
             for i, step in enumerate(steps):
                 step_id = str(uuid.uuid4())
                 tool_name = step.get("tool", "")
@@ -60,7 +150,6 @@ class Executor:
                 # Advanced dot-notation placeholder replacement (e.g. {{step_0.path}}, {{step_0.results.0.path}})
                 depends_on = step.get("depends_on", [])
                 if depends_on or any("step_" in str(v) for v in args.values()):
-                    import re as _re
                     for key, val in list(args.items()):
                         if isinstance(val, str) and "step_" in val:
                             def replace_expr(match):
@@ -94,33 +183,49 @@ class Executor:
                                     # Default fallback extraction logic if no dot-notation path given
                                     if isinstance(curr, dict):
                                         curr = curr.get("path") or curr.get("result") or curr
-                                    elif isinstance(curr, list) and curr:
-                                        first = curr[0]
-                                        curr = first.get("path") or first.get("full_path") if isinstance(first, dict) else str(first)
+                                    elif isinstance(curr, list):
+                                        if curr:
+                                            first = curr[0]
+                                            curr = first.get("path") or first.get("full_path") if isinstance(first, dict) else str(first)
+                                        else:
+                                            curr = None  # empty results -> unresolved
                                 
                                 return str(curr) if curr is not None else match.group(0)
 
-                            val_replaced = _re.sub(r"\{\{?\s*(step_\d+(?:\.[a-zA-Z0-9_]+)*)\s*\}?\}", replace_expr, val)
+                            val_replaced = re.sub(r"\{\{?\s*(step_\d+(?:\.[a-zA-Z0-9_]+)*)\s*\}?\}", replace_expr, val)
                             args[key] = val_replaced
 
                 # Guard: if any placeholder is still unresolved, fail this step early
-                # rather than passing a literal "{{step_N}}" string to a tool.
-                import re as _re
+                # rather than passing a literal "{{...}}" string to a tool.
                 unresolved = [
                     v for v in args.values()
-                    if isinstance(v, str) and _re.search(r'\{\{?step_\d+(?:\.[a-zA-Z0-9_]+)*\}?\}', v)
+                    if isinstance(v, str)
+                    and re.search(r'\{\{[^}]*\}\}|\{\s*step_\d[^}]*\}', v)
                 ]
                 if unresolved:
-                    dep_indices = step.get("depends_on", [])
-                    dep_str = ", ".join(f"step {d}" for d in dep_indices)
-                    error_msg = (
-                        f"Cannot execute: {dep_str} returned no results — "
-                        f"placeholder could not be resolved. "
-                        f"The prerequisite search may need a broader path or different query."
+                    match = re.search(
+                        r'(\{\{[^}]*\}\}|\{\s*step_[^}]*\})', unresolved[0]
                     )
+                    bad_token = match.group(1) if match else unresolved[0]
+                    if re.search(r'step_\d', bad_token):
+                        dep = re.search(r'step_(\d+)', bad_token)
+                        error_msg = (
+                            f"Cannot execute: prerequisite step {dep.group(1) if dep else '?'} "
+                            f"returned no usable result ('{bad_token}'). The search may have "
+                            f"matched 0 files — try a broader path or different query."
+                        )
+                    else:
+                        error_msg = (
+                            f"Cannot execute: invalid placeholder '{bad_token}' in step args. "
+                            f"Only '{{{{step_N}}}}' result references are supported; the plan "
+                            f"referenced a value that was never produced by an earlier step."
+                        )
                     await db.execute(
-                        "UPDATE executions SET status='error', error=?, completed_at=? WHERE id=?",
-                        (error_msg, datetime.now().isoformat(), step_id),
+                        """INSERT INTO executions
+                           (id, task_id, step_index, tool_name, args_json, status, error, started_at, completed_at)
+                           VALUES (?, ?, ?, ?, ?, 'error', ?, ?, ?)""",
+                        (step_id, task_id, i, tool_name, json.dumps(args), error_msg,
+                         datetime.now().isoformat(), datetime.now().isoformat()),
                     )
                     await db.commit()
                     errors.append({"step": i, "error": error_msg})
@@ -150,25 +255,8 @@ class Executor:
                 )
                 await db.commit()
 
-                # Policy check — validate only args that are real filesystem paths.
-                paths_to_check = []
-                for key, val in args.items():
-                    if not isinstance(val, str) or not val.strip():
-                        continue
-                    expanded = os.path.expanduser(val)
-                    if expanded.startswith("/"):
-                        paths_to_check.append(expanded)
-
-                if tool_name == "rename_file":
-                    src = os.path.expanduser(args.get("path", ""))
-                    new_name = args.get("new_name", "")
-                    if src and new_name:
-                        constructed_dest = os.path.normpath(
-                            os.path.join(os.path.dirname(src), new_name)
-                        )
-                        paths_to_check.append(constructed_dest)
-                        if src not in paths_to_check:
-                            paths_to_check.append(src)
+                # Policy check — recursively inspect string, list, dict, and shell command path args.
+                paths_to_check = self._extract_paths_from_args(tool_name, args)
 
                 if paths_to_check:
                     policy_result = self.policy.validate_action(
@@ -195,7 +283,7 @@ class Executor:
                 # Get the tool
                 tool = self.tools.get(tool_name)
                 if not tool:
-                    error_msg = f"Unknown tool: {tool_name}"
+                    error_msg = f"Unknown or disabled tool: {tool_name}"
                     await db.execute(
                         "UPDATE executions SET status='error', error=?, completed_at=? WHERE id=?",
                         (error_msg, datetime.now().isoformat(), step_id),
@@ -212,13 +300,45 @@ class Executor:
                     )
                     continue
 
+                target_check = os.path.expanduser(args.get("target") or args.get("path") or "")
+                existed_before = bool(target_check and os.path.exists(target_check))
+                pre_patch_content = None
+                if tool_name == "patch_file" and target_check and os.path.isfile(target_check):
+                    try:
+                        if os.path.getsize(target_check) <= 1024 * 1024:
+                            with open(target_check, "r", encoding="utf-8") as _pf:
+                                pre_patch_content = _pf.read()
+                    except Exception:
+                        pre_patch_content = None
+
                 # Execute tool with step timeout protection (60s default)
-                import asyncio
                 step_timeout = step.get("timeout_seconds", 60.0)
                 try:
                     tool_result: ToolResult = await asyncio.wait_for(
                         tool.execute(args), timeout=float(step_timeout)
                     )
+                    # Auto-broaden recursive filename searches that find nothing:
+                    # if the planner narrowed the path (e.g. ~/Downloads) but the file
+                    # is elsewhere under ~, retry once from ~ before giving up.
+                    if (
+                        tool_name == "search_files"
+                        and tool_result.success
+                        and not tool_result.data
+                    ):
+                        pat = args.get("pattern", "")
+                        orig_path = os.path.expanduser(args.get("path", ""))
+                        home = os.path.expanduser("~")
+                        if "**" in pat and orig_path and orig_path != home:
+                            broad_args = dict(args)
+                            broad_args["path"] = "~"
+                            broad: ToolResult = await asyncio.wait_for(
+                                tool.execute(broad_args), timeout=float(step_timeout)
+                            )
+                            if broad.success and broad.data:
+                                broad.message = (
+                                    f"{broad.message} (broadened from {orig_path})"
+                                )
+                                tool_result = broad
                 except asyncio.TimeoutError:
                     error_msg = f"Step timed out after {step_timeout} seconds"
                     await db.execute(
@@ -267,14 +387,29 @@ class Executor:
                         step_id,
                     ),
                 )
+
+                if tool_result.success:
+                    if tool_name == "patch_file" and pre_patch_content is not None:
+                        inv = ("create_file", {"path": target_check, "content": pre_patch_content, "overwrite": True})
+                    else:
+                        inv = self._build_inverse_action(tool_name, args, existed_before)
+                    if inv:
+                        inv_tool, inv_args = inv
+                        try:
+                            await db.execute(
+                                """INSERT INTO undo_log (task_id, step_index, original_tool, inverse_tool, inverse_args_json)
+                                   VALUES (?, ?, ?, ?, ?)""",
+                                (task_id, i, tool_name, inv_tool, json.dumps(inv_args)),
+                            )
+                            reversible_steps += 1
+                        except Exception:
+                            pass
+
                 await db.commit()
 
                 total_files_affected.extend(tool_result.files_affected)
 
                 # Store this step's output for dependent steps
-                # Extract specific result key if specified.
-                # Supports dot notation: "0.path" works on a list root,
-                # "results.0.path" works on a dict root with a "results" list key.
                 result_key = step.get("result_key")
                 if result_key and tool_result.data is not None:
                     extracted = tool_result.data
@@ -333,6 +468,7 @@ class Executor:
                 "total_files_affected": len(set(total_files_affected)),
                 "files_affected": list(set(total_files_affected)),
                 "duration_seconds": duration,
+                "reversible_steps": reversible_steps,
                 "errors": errors,
                 "steps": results,
             }
@@ -351,5 +487,62 @@ class Executor:
 
             return report
 
+        finally:
+            if db is not None:
+                await db.close()
+
+    async def undo_task(self, task_id: str) -> Dict:
+        """Replay inverse operations in reverse order for a previously executed task."""
+        db = await get_db()
+        try:
+            cursor = await db.execute(
+                """SELECT id, step_index, original_tool, inverse_tool, inverse_args_json
+                   FROM undo_log WHERE task_id = ? AND reverted = 0
+                   ORDER BY step_index DESC, id DESC""",
+                (task_id,),
+            )
+            rows = await cursor.fetchall()
+            if not rows:
+                return {"success": False, "reverted": 0, "message": "No reversible actions found for this task"}
+
+            reverted = 0
+            details = []
+            for row in rows:
+                inv_tool_name = row["inverse_tool"]
+                inv_args = json.loads(row["inverse_args_json"])
+                tool = self.tools.get(inv_tool_name, include_disabled=True)
+                if not tool:
+                    details.append({"step_index": row["step_index"], "success": False, "error": f"Tool {inv_tool_name} unavailable"})
+                    continue
+
+                paths_to_check = [
+                    os.path.expanduser(v) for v in inv_args.values()
+                    if isinstance(v, str) and os.path.expanduser(v).startswith("/")
+                ]
+                if paths_to_check:
+                    pol = self.policy.validate_action(inv_tool_name, paths_to_check)
+                    if not pol["allowed"]:
+                        details.append({"step_index": row["step_index"], "success": False, "error": pol["reason"]})
+                        continue
+
+                res = await tool.execute(inv_args)
+                if res.success:
+                    await db.execute("UPDATE undo_log SET reverted = 1 WHERE id = ?", (row["id"],))
+                    reverted += 1
+                details.append({
+                    "step_index": row["step_index"],
+                    "inverse_tool": inv_tool_name,
+                    "success": res.success,
+                    "message": res.message,
+                })
+
+            await db.commit()
+            return {
+                "success": reverted > 0,
+                "reverted": reverted,
+                "total": len(rows),
+                "details": details,
+                "message": f"Reverted {reverted}/{len(rows)} action(s)",
+            }
         finally:
             await db.close()

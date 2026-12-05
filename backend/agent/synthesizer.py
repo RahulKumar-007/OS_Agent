@@ -13,7 +13,7 @@ from typing import Dict, Optional
 from llm.client import LLMClient
 
 
-SYNTHESIZER_PROMPT = """You are a results post-processor for a filesystem agent.
+SYNTHESIZER_PROMPT = """You are a results post-processor for AEGIS, a local OS intelligence assistant.
 
 You receive the user's ORIGINAL request and RAW tool output.
 Your job: FILTER and SUMMARIZE the results to match what the user actually asked for.
@@ -35,7 +35,6 @@ Respond ONLY with valid JSON in this format:
 
 CRITICAL RULES:
 - filtered_data MUST keep the EXACT same object structure as the input (same keys).
-- If the input is an array of file objects with {name, path, size, is_dir, modified}, your output must also be an array of the same objects, just filtered.
 - If no filtering is needed, return the data unchanged.
 - Do NOT invent data. Only return items that exist in the raw results.
 - Keep the summary concise (1-3 sentences).
@@ -56,14 +55,6 @@ class Synthesizer:
     ) -> Dict:
         """
         Process raw execution results through the LLM.
-        
-        Args:
-            user_input: The original user request
-            plan: The execution plan that was used
-            execution_report: Raw execution report from the executor
-            
-        Returns:
-            Dict with 'summary', 'filtered_data', 'filters_applied', etc.
         """
         # Check if any steps actually returned data
         has_data = any(
@@ -72,18 +63,24 @@ class Synthesizer:
         )
 
         if not has_data:
-            # No data to synthesize (e.g., move/delete operations)
             return self._action_response(execution_report)
 
-        # Build a concise representation of the results for the LLM.
-        # To prevent token-limit truncation, we slim each file object down to
-        # only the fields needed for filtering and display.
-        KEEP_FIELDS = {"name", "path", "size", "size_formatted", "extension", "modified", "is_dir"}
+        KEEP_FILE_FIELDS = {"name", "path", "size", "size_formatted", "extension", "modified", "is_dir"}
 
         def slim_entry(entry):
-            """Reduce a file-info dict to only essential fields."""
+            """Slim file-info dicts to essential fields while preserving non-file tool schemas."""
             if isinstance(entry, dict):
-                return {k: v for k, v in entry.items() if k in KEEP_FIELDS}
+                is_file_obj = "path" in entry and any(k in entry for k in ("size", "is_dir", "modified"))
+                if is_file_obj:
+                    return {k: v for k, v in entry.items() if k in KEEP_FILE_FIELDS}
+                # Non-file tool record (processes, docker containers, windows, notes, jobs, etc.)
+                trimmed = {}
+                for k, v in list(entry.items())[:12]:
+                    if isinstance(v, str) and len(v) > 300:
+                        trimmed[k] = v[:300] + "…"
+                    else:
+                        trimmed[k] = v
+                return trimmed
             return entry
 
         def extract_list(data):

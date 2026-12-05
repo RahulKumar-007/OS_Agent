@@ -3,6 +3,7 @@ Enhanced Terminal Tools.
 Interactive sessions, history, process management.
 """
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -31,29 +32,35 @@ class TerminalSessionTool(Tool):
             return ToolResult(success=False, message="Command required")
 
         try:
-            result = subprocess.run(
+            proc = await asyncio.create_subprocess_shell(
                 command,
-                shell=True,
                 cwd=cwd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
+            try:
+                stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+                return ToolResult(
+                    success=False, message=f"Command timed out after {timeout}s"
+                )
 
+            stdout = stdout_b.decode(errors="replace")
+            stderr = stderr_b.decode(errors="replace")
             return ToolResult(
-                success=result.returncode == 0,
+                success=proc.returncode == 0,
                 data={
-                    "stdout": result.stdout,
-                    "stderr": result.stderr,
-                    "returncode": result.returncode,
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    "returncode": proc.returncode,
                     "command": command,
                 },
-                message=f"Exit code: {result.returncode}",
-            )
-
-        except subprocess.TimeoutExpired:
-            return ToolResult(
-                success=False, message=f"Command timed out after {timeout}s"
+                message=f"Exit code: {proc.returncode}",
             )
         except Exception as e:
             return ToolResult(success=False, message=f"Execution failed: {str(e)}")
@@ -223,33 +230,55 @@ class KillProcessTool(Tool):
 
 class EnvVarsTool(Tool):
     name = "env_vars"
-    description = "List or get environment variables"
+    description = "List or get safe non-secret environment variables"
     parameters_schema = {
-        "var": "(optional) Specific variable name. If omitted, lists all.",
+        "var": "(optional) Specific variable name. If omitted, lists safe variables.",
         "filter": "(optional) Filter by keyword",
     }
+
+    _SAFE_PREFIXES = (
+        "PATH", "HOME", "USER", "SHELL", "LANG", "LC_", "TERM",
+        "XDG_", "DISPLAY", "WAYLAND_", "GTK_", "QT_", "DBUS_",
+        "PYTHON", "NODE", "NPM_", "JAVA_", "PWD", "EDITOR", "HOSTNAME",
+        "VIRTUAL_ENV", "CONDA_", "COLORTERM", "DESKTOP_SESSION",
+    )
+    _SECRET_MARKERS = (
+        "KEY", "SECRET", "TOKEN", "PASS", "AUTH", "CREDENTIAL",
+        "PRIVATE", "COOKIE", "SESSION", "CERT", "SIGNATURE",
+    )
+
+    @classmethod
+    def _is_safe_key(cls, key: str) -> bool:
+        upper = key.upper()
+        if any(marker in upper for marker in cls._SECRET_MARKERS):
+            return False
+        return any(upper.startswith(prefix) for prefix in cls._SAFE_PREFIXES)
 
     async def execute(self, args: Dict) -> ToolResult:
         var_name = args.get("var", "")
         filter_keyword = args.get("filter", "").lower()
 
         if var_name:
-            # Get specific variable
             value = os.environ.get(var_name)
             if value is None:
                 return ToolResult(
                     success=False, message=f"Variable '{var_name}' not found"
                 )
-
+            if not self._is_safe_key(var_name):
+                return ToolResult(
+                    success=False,
+                    message=f"Access to sensitive environment variable '{var_name}' is restricted",
+                )
             return ToolResult(
                 success=True,
                 data={"variable": var_name, "value": value},
                 message=f"{var_name}={value}",
             )
 
-        # List all or filtered
         env_vars = {}
         for key, value in os.environ.items():
+            if not self._is_safe_key(key):
+                continue
             if filter_keyword and filter_keyword not in key.lower():
                 continue
             env_vars[key] = value
@@ -257,7 +286,7 @@ class EnvVarsTool(Tool):
         return ToolResult(
             success=True,
             data={"variables": env_vars, "count": len(env_vars)},
-            message=f"{len(env_vars)} variable(s)",
+            message=f"{len(env_vars)} safe variable(s)",
         )
 
 

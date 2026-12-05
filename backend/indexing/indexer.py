@@ -73,6 +73,25 @@ class IndexerService:
         except Exception:
             return True
 
+    def cancel_build(self):
+        """Signal an in-progress index build to abort cleanly."""
+        self._cancel_requested = True
+
+    async def should_rebuild(self, max_age_seconds: int = 86400) -> bool:
+        """Return True if the index is empty, never built, or older than max_age_seconds."""
+        try:
+            await self.store.init()
+            last = await self.store.get_meta("last_build_finished")
+            if not last:
+                return True
+            age = time.time() - float(last)
+            if age > max_age_seconds:
+                return True
+            cnt = await self.store.count()
+            return cnt == 0
+        except Exception:
+            return True
+
     async def build_index(self, roots: List[str]):
         """Full rebuild of the index across the given root directories.
 
@@ -82,6 +101,7 @@ class IndexerService:
         """
         if self.is_building:
             return
+        self._cancel_requested = False
         self.is_building = True
         self.files_indexed = 0
         self.last_build_started = time.time()
@@ -104,7 +124,7 @@ class IndexerService:
             self.last_build_finished = time.time()
 
     def _sync_build(self, roots: List[str], db_path: str) -> int:
-        """Runs in a worker thread — pure blocking I/O, no asyncio here."""
+        """Runs in a worker thread — pure blocking I/O, stages into temp table then swaps atomically."""
         conn = sqlite3.connect(db_path, timeout=10)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=10000")
@@ -123,7 +143,19 @@ class IndexerService:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT)"
         )
-        conn.execute("DELETE FROM file_index")
+        conn.execute("DROP TABLE IF EXISTS file_index_staging")
+        conn.execute(
+            """
+            CREATE TABLE file_index_staging (
+                path TEXT,
+                name TEXT,
+                dir TEXT,
+                ext TEXT,
+                size INTEGER,
+                mtime REAL
+            )
+            """
+        )
         conn.commit()
 
         batch = []
@@ -131,6 +163,8 @@ class IndexerService:
 
         try:
             for root in roots:
+                if self._cancel_requested:
+                    break
                 root = os.path.expanduser(root)
                 if not os.path.isdir(root):
                     continue
@@ -138,6 +172,8 @@ class IndexerService:
                 for dirpath, dirnames, filenames in os.walk(
                     root, topdown=True, onerror=lambda e: None
                 ):
+                    if self._cancel_requested:
+                        break
                     dirnames[:] = [
                         d
                         for d in dirnames
@@ -147,6 +183,10 @@ class IndexerService:
                     ]
 
                     for fname in filenames:
+                        if self._cancel_requested:
+                            break
+                        if fname.startswith("."):
+                            continue
                         full_path = os.path.join(dirpath, fname)
                         try:
                             st = os.stat(full_path)
@@ -162,26 +202,37 @@ class IndexerService:
 
                         if len(batch) >= BATCH_SIZE:
                             conn.executemany(
-                                "INSERT INTO file_index (path, name, dir, ext, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
+                                "INSERT INTO file_index_staging (path, name, dir, ext, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
                                 batch,
                             )
                             conn.commit()
                             batch = []
 
-            if batch:
+            if batch and not self._cancel_requested:
                 conn.executemany(
-                    "INSERT INTO file_index (path, name, dir, ext, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO file_index_staging (path, name, dir, ext, size, mtime) VALUES (?, ?, ?, ?, ?, ?)",
                     batch,
                 )
                 conn.commit()
 
-            conn.execute(
-                """INSERT INTO index_meta (key, value) VALUES ('last_build_finished', ?)
-                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
-                (str(time.time()),),
-            )
-            conn.commit()
+            if not self._cancel_requested:
+                # Atomic swap into FTS5 table so search never sees an empty table during rebuild
+                conn.execute("DELETE FROM file_index")
+                conn.execute(
+                    "INSERT INTO file_index (path, name, dir, ext, size, mtime) SELECT path, name, dir, ext, size, mtime FROM file_index_staging"
+                )
+                conn.execute(
+                    """INSERT INTO index_meta (key, value) VALUES ('last_build_finished', ?)
+                       ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                    (str(time.time()),),
+                )
+                conn.commit()
         finally:
+            try:
+                conn.execute("DROP TABLE IF EXISTS file_index_staging")
+                conn.commit()
+            except Exception:
+                pass
             conn.close()
 
         return count

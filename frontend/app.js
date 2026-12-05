@@ -3,7 +3,10 @@
  * Connects to FastAPI backend via REST + WebSocket
  */
 
-const API_BASE = "http://localhost:8000";
+const API_BASE =
+  window.location.protocol.startsWith("http") && window.location.port === "8000"
+    ? window.location.origin
+    : "http://127.0.0.1:8000";
 let ws = null;
 let currentTaskId = null;
 let currentPlan = null;
@@ -14,13 +17,164 @@ const prefersReducedMotion = window.matchMedia(
   "(prefers-reduced-motion: reduce)",
 ).matches;
 
-// ─── Sidebar toggle (mobile) ──────────────────────
- const sidebarToggleBtn = document.getElementById("sidebarToggle");
+// ─── Sidebar toggle ───────────────────────────────────────────
+const sidebarToggleBtn = document.getElementById("sidebarToggle");
 if (sidebarToggleBtn) {
   sidebarToggleBtn.addEventListener("click", () => {
+    document.getElementById("sidebar").classList.toggle("collapsed");
     document.getElementById("sidebar").classList.toggle("open");
   });
 }
+
+// ─── Native Desktop Bridge Wiring (GTK / WebKit2) ─────────────
+function initDesktopChrome() {
+  const titlebar = document.getElementById("appTitlebar");
+  if (titlebar) {
+    titlebar.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest("button, input, select, a, .cmd-trigger")) return;
+      window.aegisDesktop?.startDrag();
+    });
+    titlebar.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button, input, select, a, .cmd-trigger")) return;
+      window.aegisDesktop?.toggleMaximize();
+    });
+  }
+  document.getElementById("winMinBtn")?.addEventListener("click", () => window.aegisDesktop?.minimize());
+  document.getElementById("winMaxBtn")?.addEventListener("click", () => window.aegisDesktop?.toggleMaximize());
+  document.getElementById("winCloseBtn")?.addEventListener("click", () => window.aegisDesktop?.close());
+}
+initDesktopChrome();
+
+async function pickPathInto(inputId, isFolder = true) {
+  if (!window.aegisDesktop) return;
+  const chosen = isFolder
+    ? await window.aegisDesktop.pickFolder("Select Folder")
+    : await window.aegisDesktop.pickFile("Select File");
+  if (chosen) {
+    const el = document.getElementById(inputId);
+    if (el) el.value = chosen;
+  }
+}
+
+function openExternalUrl(url) {
+  if (!url) return;
+  if (window.aegisDesktop?.openExternal) {
+    window.aegisDesktop.openExternal(url);
+  } else {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+// ─── Command Palette (Ctrl+K) ─────────────────────────────────
+const CMD_ITEMS = [
+  { label: "Command Workspace", hint: "View", action: () => switchPage("chat") },
+  { label: "File Explorer", hint: "View", action: () => switchPage("explorer") },
+  { label: "Knowledge Base", hint: "View", action: () => switchPage("knowledge") },
+  { label: "Web Intelligence", hint: "View", action: () => switchPage("webintel") },
+  { label: "System Monitor", hint: "View", action: () => switchPage("system") },
+  { label: "Interactive Terminal", hint: "View", action: () => switchPage("terminal") },
+  { label: "Task Scheduler", hint: "View", action: () => switchPage("scheduler") },
+  { label: "Desktop Control", hint: "View", action: () => switchPage("desktop") },
+  { label: "Plugins & Dev Tools", hint: "View", action: () => switchPage("plugins") },
+  { label: "Voice & Audio", hint: "View", action: () => switchPage("voice") },
+  { label: "Task History", hint: "View", action: () => switchPage("history") },
+  { label: "Permissions", hint: "View", action: () => switchPage("permissions") },
+  { label: "Settings", hint: "View", action: () => switchPage("settings") },
+  { label: "New Command Thread", hint: "Action", action: () => { switchPage("chat"); Alpine.store("chat")?.newSession(); } },
+  { label: "Capture Full Screenshot", hint: "Action", action: () => { switchPage("desktop"); desktopScreenshot(); } },
+  { label: "Rebuild Filesystem Index", hint: "Action", action: () => SystemMonitor.rebuildIndex() },
+  { label: "Export Full Backup (.zip)", hint: "Action", action: () => { window.location.href = window.aegisAuthUrl(`${API_BASE}/api/export?format=zip`); } },
+];
+let cmdSelectedIndex = 0;
+
+function switchPage(page) {
+  const nav = document.getElementById(`nav-${page}`);
+  if (nav) nav.click();
+}
+
+function openCommandPalette() {
+  const modal = document.getElementById("cmdPaletteModal");
+  const input = document.getElementById("cmdPaletteInput");
+  if (!modal || !input) return;
+  modal.style.display = "flex";
+  input.value = "";
+  cmdSelectedIndex = 0;
+  renderCommandPalette("");
+  setTimeout(() => input.focus(), 20);
+}
+
+function closeCommandPalette() {
+  const modal = document.getElementById("cmdPaletteModal");
+  if (modal) modal.style.display = "none";
+}
+
+function getFilteredCmdItems(query) {
+  const q = (query || "").trim().toLowerCase();
+  const matches = q
+    ? CMD_ITEMS.filter((it) => it.label.toLowerCase().includes(q) || it.hint.toLowerCase().includes(q))
+    : CMD_ITEMS;
+  if (q) {
+    matches.push({
+      label: `Ask AEGIS: "${query.trim()}"`,
+      hint: "Prompt",
+      action: () => {
+        switchPage("chat");
+        const chatEl = document.getElementById("chatInput");
+        if (chatEl) {
+          chatEl.value = query.trim();
+          Alpine.store("chat")?.send();
+        }
+      },
+    });
+  }
+  return matches;
+}
+
+function renderCommandPalette(query) {
+  const list = document.getElementById("cmdPaletteResults");
+  if (!list) return;
+  const items = getFilteredCmdItems(query);
+  cmdSelectedIndex = Math.max(0, Math.min(cmdSelectedIndex, items.length - 1));
+  list.innerHTML = items.map((it, idx) => `
+    <div class="cmd-item ${idx === cmdSelectedIndex ? "selected" : ""}" data-idx="${idx}">
+      <span>${escapeHtml(it.label)}</span>
+      <span class="cmd-item-hint">${escapeHtml(it.hint)}</span>
+    </div>
+  `).join("");
+  list.querySelectorAll(".cmd-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      const i = parseInt(el.dataset.idx, 10);
+      closeCommandPalette();
+      items[i]?.action();
+    });
+  });
+}
+
+document.getElementById("cmdPaletteBtn")?.addEventListener("click", openCommandPalette);
+document.getElementById("cmdPaletteInput")?.addEventListener("input", (e) => {
+  cmdSelectedIndex = 0;
+  renderCommandPalette(e.target.value);
+});
+document.getElementById("cmdPaletteInput")?.addEventListener("keydown", (e) => {
+  const items = getFilteredCmdItems(e.target.value);
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    cmdSelectedIndex = (cmdSelectedIndex + 1) % Math.max(items.length, 1);
+    renderCommandPalette(e.target.value);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    cmdSelectedIndex = (cmdSelectedIndex - 1 + Math.max(items.length, 1)) % Math.max(items.length, 1);
+    renderCommandPalette(e.target.value);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const chosen = items[cmdSelectedIndex];
+    closeCommandPalette();
+    chosen?.action();
+  } else if (e.key === "Escape") {
+    closeCommandPalette();
+  }
+});
 
 // ─── AI Presence State ──────────────────────
 const STATUS_LABELS = {
@@ -49,179 +203,6 @@ function setAiState(state) {
     const span = heroStatus.querySelector("span:last-child");
     if (span) span.textContent = `${label} — AEGIS ONLINE`;
   }
-}
-
-// ─── Ambient Background Field ──────────────────
-function initBackgroundFX() {
-  const canvas = document.getElementById("bgCanvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  let w, h, particles;
-
-  function resize() {
-    w = canvas.width = window.innerWidth;
-    h = canvas.height = window.innerHeight;
-  }
-
-  function makeParticles() {
-    const count = Math.min(90, Math.floor((w * h) / 16000));
-    particles = Array.from({ length: count }, () => ({
-      x: Math.random() * w,
-      y: Math.random() * h,
-      vx: (Math.random() - 0.5) * 0.12,
-      vy: (Math.random() - 0.5) * 0.12,
-      r: Math.random() * 1.6 + 0.4,
-    }));
-  }
-
-  resize();
-  makeParticles();
-  window.addEventListener("resize", () => {
-    resize();
-    makeParticles();
-  });
-
-  function draw() {
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "rgba(79, 243, 255, 0.55)";
-    for (const p of particles) {
-      if (!prefersReducedMotion) {
-        p.x += p.vx;
-        p.y += p.vy;
-        if (p.x < 0) p.x = w;
-        if (p.x > w) p.x = 0;
-        if (p.y < 0) p.y = h;
-        if (p.y > h) p.y = 0;
-      }
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // faint connecting lines between nearby particles
-    ctx.strokeStyle = "rgba(79, 243, 255, 0.08)";
-    ctx.lineWidth = 1;
-    for (let i = 0; i < particles.length; i++) {
-      for (let j = i + 1; j < particles.length; j++) {
-        const a = particles[i],
-          b = particles[j];
-        const dx = a.x - b.x,
-          dy = a.y - b.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        if (dist < 120) {
-          ctx.globalAlpha = 1 - dist / 120;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
-        }
-      }
-    }
-    ctx.globalAlpha = 1;
-    if (!prefersReducedMotion) requestAnimationFrame(draw);
-  }
-  draw();
-}
-
-// ─── Holographic Wireframe Globe (AI Core hero) ────────
-function initGlobe() {
-  const canvas = document.getElementById("globeCanvas");
-  if (!canvas) return;
-  const ctx = canvas.getContext("2d");
-  const size = canvas.width;
-  const cx = size / 2,
-    cy = size / 2;
-  const radius = size * 0.38;
-  let rotation = 0;
-
-  const satellites = [
-    { angle: 0, speed: 0.014, dist: radius + 22, size: 2.6 },
-    { angle: 2.1, speed: -0.009, dist: radius + 34, size: 2 },
-  ];
-
-  function project(lat, lon) {
-    const x = radius * Math.cos(lat) * Math.sin(lon);
-    const y = radius * Math.sin(lat);
-    const z = radius * Math.cos(lat) * Math.cos(lon);
-    return { x, y, z };
-  }
-
-  function drawLine(points, alphaScale = 1) {
-    ctx.beginPath();
-    let started = false;
-    for (const p of points) {
-      const cosR = Math.cos(rotation),
-        sinR = Math.sin(rotation);
-      const x = p.x * cosR + p.z * sinR;
-      const z = -p.x * sinR + p.z * cosR;
-      const scale = (z + radius * 2.2) / (radius * 3.2);
-      const sx = cx + x * scale;
-      const sy = cy + p.y * scale;
-      if (!started) {
-        ctx.moveTo(sx, sy);
-        started = true;
-      } else {
-        ctx.lineTo(sx, sy);
-      }
-    }
-    ctx.globalAlpha = 0.35 * alphaScale;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-  }
-
-  function draw() {
-    ctx.clearRect(0, 0, size, size);
-    ctx.strokeStyle = "#4ff3ff";
-    ctx.lineWidth = 1;
-
-    // latitude rings
-    for (let lat = -60; lat <= 60; lat += 30) {
-      const pts = [];
-      for (let lon = 0; lon <= 360; lon += 6) {
-        pts.push(project((lat * Math.PI) / 180, (lon * Math.PI) / 180));
-      }
-      drawLine(pts, lat === 0 ? 1.4 : 0.8);
-    }
-    // longitude rings
-    for (let lon = 0; lon < 180; lon += 30) {
-      const pts = [];
-      for (let lat = -90; lat <= 90; lat += 6) {
-        pts.push(project((lat * Math.PI) / 180, (lon * Math.PI) / 180));
-      }
-      drawLine(pts, 0.7);
-    }
-
-    // outer atmosphere glow
-    const grad = ctx.createRadialGradient(cx, cy, radius * 0.9, cx, cy, radius * 1.35);
-    grad.addColorStop(0, "rgba(79,243,255,0.12)");
-    grad.addColorStop(1, "rgba(79,243,255,0)");
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius * 1.35, 0, Math.PI * 2);
-    ctx.fill();
-
-    // orbiting satellites
-    satellites.forEach((s) => {
-      if (!prefersReducedMotion) s.angle += s.speed;
-      const sx = cx + Math.cos(s.angle) * s.dist;
-      const sy = cy + Math.sin(s.angle) * s.dist * 0.4;
-      ctx.fillStyle = "#8ff5ff";
-      ctx.beginPath();
-      ctx.arc(sx, sy, s.size, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = "rgba(143,245,255,0.5)";
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, s.dist, s.dist * 0.4, 0, 0, Math.PI * 2);
-      ctx.globalAlpha = 0.15;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-    });
-
-    if (!prefersReducedMotion) {
-      rotation += 0.0035;
-      requestAnimationFrame(draw);
-    }
-  }
-  draw();
 }
 
 // ─── Page Navigation + Module Lifecycle ───
@@ -320,22 +301,6 @@ function stopVoiceRecognition() {
   setAiState("idle");
 }
 
-async function transcribeAudio(audioBlob) {
-  // For now, just show placeholder
-  // In production, use Web Speech API or send to backend STT service
-  const recognition = new (
-    window.SpeechRecognition || window.webkitSpeechRecognition
-  )();
-  if (!recognition) {
-    alert("Speech recognition not supported in this browser");
-    return;
-  }
-  // Simple implementation - use Web Speech API
-  // Note: For better accuracy, send to backend with Whisper API
-  chatInput.value =
-    "[Voice transcription would appear here - implement with Web Speech API or Whisper]";
-}
-
 async function openFile(path) {
   try {
     const response = await fetch(`${API_BASE}/api/open?path=${encodeURIComponent(path)}`, {
@@ -371,8 +336,8 @@ function renderStepData(tool, data) {
         const modified = f.modified
           ? new Date(f.modified).toLocaleDateString()
           : "—";
-        const escapedPath = (f.path || "").replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-        return `<tr onclick="openFile('${escapedPath}')" style="cursor: pointer;" title="Click to open ${name}"><td>${icon} ${name}</td><td>${size}</td><td>${modified}</td></tr>`;
+        const safePath = escapeAttr(f.path || "");
+        return `<tr class="step-file-row" data-open-file="${safePath}" style="cursor: pointer;" title="Click to open ${name}"><td>${icon} ${name}</td><td>${size}</td><td>${modified}</td></tr>`;
       })
       .join("");
 
@@ -393,8 +358,11 @@ function renderStepData(tool, data) {
 
   // Screenshot image
   if (data.image_base64) {
-    return `
-            <div class="results-image"><img src="data:image/png;base64,${data.image_base64}" alt="${escapeHtml(data.name || "image")}" /></div>`;
+    const cleanB64 = safeBase64(data.image_base64);
+    if (cleanB64) {
+      return `
+            <div class="results-image"><img src="data:image/png;base64,${cleanB64}" alt="${escapeAttr(data.name || "image")}" /></div>`;
+    }
   }
 
   // Primary extracted text (ocr_image, extract_document_text, read_file_content,
@@ -636,6 +604,46 @@ async function loadSettings() {
 
   checkLlmHealth();
   loadMemories();
+  loadToolsToggleList();
+}
+
+async function loadToolsToggleList() {
+  const container = document.getElementById("toolsToggleList");
+  if (!container) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/tools?include_disabled=true`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const tools = data.tools || [];
+    if (!tools.length) {
+      container.innerHTML = `<p class="muted">No tools registered.</p>`;
+      return;
+    }
+    container.innerHTML = tools.map((t) => `
+      <label class="tool-toggle-row" title="${escapeHtml(t.description || "")}">
+        <span><strong>${escapeHtml(t.name)}</strong></span>
+        <input type="checkbox" ${t.enabled !== false ? "checked" : ""} onchange="toggleToolEnabled('${escapeHtml(t.name)}', this.checked)">
+      </label>
+    `).join("");
+  } catch {}
+}
+
+async function toggleToolEnabled(name, enabled) {
+  try {
+    const res = await fetch(`${API_BASE}/api/tools/${encodeURIComponent(name)}/toggle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    if (res.ok) {
+      showToast(`${name} ${enabled ? "enabled" : "disabled"}`);
+      loadSystemStatus();
+    } else {
+      showToast("Failed to toggle tool", "error");
+    }
+  } catch {
+    showToast("Backend offline", "error");
+  }
 }
 
 document.getElementById("llmTemp").addEventListener("input", (e) => {
@@ -881,41 +889,61 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
+function escapeAttr(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function safeBase64(b64) {
+  const s = String(b64 ?? "").replace(/\s+/g, "");
+  return /^[A-Za-z0-9+/=]+$/.test(s) ? s : "";
+}
+
+document.addEventListener("click", (e) => {
+  const stepRow = e.target.closest("[data-open-file]");
+  if (stepRow) {
+    const p = stepRow.getAttribute("data-open-file");
+    if (p) openFile(p);
+    return;
+  }
+  const expAction = e.target.closest("[data-exp-action]");
+  if (expAction) {
+    const act = expAction.getAttribute("data-exp-action");
+    const p = expAction.getAttribute("data-exp-path") || "";
+    if (act === "navigate") Explorer.navigateTo(p);
+    else if (act === "open") Explorer.openFile(p);
+    else if (act === "preview") Explorer.previewFile(p);
+    else if (act === "chat") Explorer.sendToChat(expAction.getAttribute("data-exp-msg") || p);
+  }
+});
+
 // ─── System Telemetry ────────────────────────────
 async function loadSystemStatus() {
+  if (document.hidden) return;
   try {
-    const [toolsRes, memRes, tasksRes] = await Promise.all([
-      fetch(`${API_BASE}/api/tools`).catch(() => null),
-      fetch(`${API_BASE}/api/memory`).catch(() => null),
-      fetch(`${API_BASE}/api/tasks?limit=1000`).catch(() => null),
-    ]);
+    const res = await fetch(`${API_BASE}/api/stats/summary`).catch(() => null);
+    if (!res?.ok) return;
+    const data = await res.json();
+    const toolEl = document.getElementById("sidebarToolCount");
+    if (toolEl) toolEl.textContent = data.tools_count ?? 0;
+    const memEl = document.getElementById("sidebarMemoryCount");
+    if (memEl) memEl.textContent = data.memory_count ?? 0;
+    const taskEl = document.getElementById("sidebarTaskCount");
+    if (taskEl) taskEl.textContent = data.tasks_total ?? 0;
 
-    if (toolsRes?.ok) {
-      const data = await toolsRes.json();
-      const el = document.getElementById("sidebarToolCount");
-      if (el) el.textContent = (data.tools || []).length;
-    }
-    if (memRes?.ok) {
-      const data = await memRes.json();
-      const el = document.getElementById("sidebarMemoryCount");
-      if (el) el.textContent = Object.keys(data || {}).length;
-    }
-    if (tasksRes?.ok) {
-      const data = await tasksRes.json();
-      const el = document.getElementById("sidebarTaskCount");
-      if (el) el.textContent = data.total ?? (data.tasks || []).length;
-
-      const missionEl = document.getElementById("sidebarMissionText");
-      if (missionEl && data.tasks && data.tasks.length > 0) {
-        const last = data.tasks[0];
-        const label =
-          last.status === "executing"
-            ? "EXECUTING TASK"
-            : last.status === "awaiting_approval"
-              ? "AWAITING AUTHORIZATION"
-              : "STANDING BY";
-        missionEl.textContent = label;
-      }
+    const missionEl = document.getElementById("sidebarMissionText");
+    if (missionEl) {
+      const st = data.latest_task_status;
+      missionEl.textContent =
+        st === "executing"
+          ? "EXECUTING TASK"
+          : st === "awaiting_approval"
+            ? "AWAITING AUTHORIZATION"
+            : "STANDING BY";
     }
   } catch (err) {
     console.warn("System telemetry unavailable:", err);
@@ -927,8 +955,6 @@ checkLlmHealth();
 setInterval(checkLlmHealth, 30000);
 loadSystemStatus();
 setInterval(loadSystemStatus, 30000);
-initBackgroundFX();
-initGlobe();
 
 
 
@@ -952,16 +978,22 @@ const SystemMonitor = (() => {
   function initGlobal() {
     if (metricsTimer) return;
     fetchMetrics();
-    metricsTimer = setInterval(fetchMetrics, 3000);
+    metricsTimer = setInterval(() => {
+      if (!document.hidden) fetchMetrics();
+    }, 10000);
   }
 
   function start() {
     if (processesTimer) return;
+    fetchMetrics();
     fetchProcesses();
     fetchIndexStatus();
     processesTimer = setInterval(() => {
-      fetchProcesses();
-      fetchIndexStatus();
+      if (!document.hidden) {
+        fetchMetrics();
+        fetchProcesses();
+        fetchIndexStatus();
+      }
     }, 3000);
   }
 
@@ -1251,18 +1283,23 @@ const TerminalModule = (() => {
   let fitAddon = null;
   let ws = null;
   let initialized = false;
+  let reconnectDelay = 1000;
+  let reconnectTimer = null;
+  let listenersAttached = false;
 
   function init() {
-    if (initialized) {
-      // already set up — just re-fit on layout change
+    if (initialized && ws && ws.readyState === WebSocket.OPEN) {
       if (fitAddon) setTimeout(() => fitAddon.fit(), 100);
+      return;
+    }
+    if (initialized && (!ws || ws.readyState === WebSocket.CLOSED)) {
+      connectWebSocket();
       return;
     }
 
     const container = document.getElementById("xtermContainer");
     if (!container) return;
 
-    // Guard: xterm must be loaded
     if (typeof Terminal === "undefined") {
       container.innerHTML = `<div style="color:#ef4444;padding:20px">xterm.js not loaded. Check CDN connectivity.</div>`;
       return;
@@ -1309,30 +1346,48 @@ const TerminalModule = (() => {
     term.open(container);
     if (fitAddon) fitAddon.fit();
 
+    if (!listenersAttached) {
+      listenersAttached = true;
+      term.onData((data) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "input", data }));
+        } else if (!ws || ws.readyState === WebSocket.CLOSED) {
+          connectWebSocket();
+        }
+      });
+      term.onResize(({ cols, rows }) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resize", rows, cols }));
+        }
+      });
+      window.addEventListener("resize", () => {
+        if (fitAddon) fitAddon.fit();
+      });
+    }
+
     const statusEl = document.getElementById("terminalStatus");
     if (statusEl) statusEl.textContent = "CONNECTING…";
 
     connectWebSocket();
     initialized = true;
-
-    // Re-fit on window resize
-    window.addEventListener("resize", () => {
-      if (fitAddon) fitAddon.fit();
-    });
   }
 
-  function connectWebSocket() {
-    const wsUrl = `ws://${location.hostname}:8000/ws/terminal`;
+  async function connectWebSocket() {
+    clearTimeout(reconnectTimer);
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const wsUrl = await window.aegisWsUrl("/ws/terminal");
     ws = new WebSocket(wsUrl);
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
+      reconnectDelay = 1000;
       const statusEl = document.getElementById("terminalStatus");
       if (statusEl) statusEl.textContent = "SHELL ACTIVE";
       term.write("\r\n\x1b[1;36m╔══════════════════════════════════════╗\x1b[0m\r\n");
       term.write("\x1b[1;36m║   AEGIS Interactive Terminal          ║\x1b[0m\r\n");
       term.write("\x1b[1;36m╚══════════════════════════════════════╝\x1b[0m\r\n\r\n");
-      // Send initial resize
       sendResize();
     };
 
@@ -1342,10 +1397,9 @@ const TerminalModule = (() => {
         if (msg.type === "output") {
           term.write(msg.data);
         } else if (msg.type === "exit") {
-          term.write("\r\n\x1b[1;33m[Shell exited]\x1b[0m\r\n");
+          term.write("\r\n\x1b[1;33m[Shell exited — press any key to start a new session]\x1b[0m\r\n");
           const statusEl = document.getElementById("terminalStatus");
           if (statusEl) statusEl.textContent = "SHELL EXITED";
-          initialized = false;
         } else if (msg.type === "error") {
           term.write(`\r\n\x1b[1;31m[Error: ${msg.message}]\x1b[0m\r\n`);
         }
@@ -1354,28 +1408,16 @@ const TerminalModule = (() => {
 
     ws.onclose = () => {
       const statusEl = document.getElementById("terminalStatus");
-      if (statusEl) statusEl.textContent = "DISCONNECTED";
-      term?.write("\r\n\x1b[1;31m[Connection closed — navigate away and back to reconnect]\x1b[0m\r\n");
-      initialized = false;
+      if (statusEl) statusEl.textContent = "RECONNECTING…";
+      const delay = reconnectDelay;
+      reconnectDelay = Math.min(reconnectDelay * 2, 16000);
+      term?.write(`\r\n\x1b[1;33m[Disconnected — reconnecting in ${Math.round(delay / 1000)}s…]\x1b[0m\r\n`);
+      reconnectTimer = setTimeout(connectWebSocket, delay);
     };
 
     ws.onerror = () => {
       term?.write("\r\n\x1b[1;31m[WebSocket error — is the backend running?]\x1b[0m\r\n");
     };
-
-    // Forward keyboard input
-    term.onData((data) => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "input", data }));
-      }
-    });
-
-    // Forward resize
-    term.onResize(({ cols, rows }) => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "resize", rows, cols }));
-      }
-    });
   }
 
   function sendResize() {
@@ -1399,6 +1441,8 @@ const Explorer = (() => {
   let historyIndex = -1;
   let viewMode = "grid"; // 'grid' | 'list'
   let selectedEntry = null;
+  let currentEntries = [];
+  let selectedPaths = new Set();
   let isSearchMode = false;
   let bookmarks = [];
 
@@ -1516,6 +1560,9 @@ const Explorer = (() => {
   function renderEntries(entries, meta = {}) {
     const container = el("explorerFiles");
     const status = el("explorerStatusText");
+    currentEntries = entries || [];
+    selectedPaths.clear();
+    updateBulkBar();
 
     if (meta.path) {
       status.textContent = `${meta.dirs || 0} folders, ${meta.files || 0} files · ${meta.path}`;
@@ -1533,6 +1580,104 @@ const Explorer = (() => {
     else renderList(entries, container);
   }
 
+  function updateBulkBar() {
+    const bar = el("explorerBulkBar");
+    const countEl = el("explorerBulkCount");
+    if (!bar) return;
+    if (selectedPaths.size > 0) {
+      bar.style.display = "flex";
+      if (countEl) countEl.textContent = `${selectedPaths.size} selected`;
+    } else {
+      bar.style.display = "none";
+    }
+  }
+
+  function togglePathSelection(path, checked, itemEl) {
+    if (checked) selectedPaths.add(path);
+    else selectedPaths.delete(path);
+    if (itemEl) itemEl.classList.toggle("bulk-selected", checked);
+    updateBulkBar();
+  }
+
+  function toggleSelectAll() {
+    if (!currentEntries.length) return;
+    const allSelected = selectedPaths.size === currentEntries.length;
+    selectedPaths.clear();
+    document.querySelectorAll(".file-select-check").forEach((cb) => {
+      cb.checked = !allSelected;
+      const row = cb.closest(".file-card, .file-list-row");
+      if (row) row.classList.toggle("bulk-selected", !allSelected);
+      if (!allSelected && cb.dataset.path) selectedPaths.add(cb.dataset.path);
+    });
+    updateBulkBar();
+  }
+
+  function clearSelection() {
+    selectedPaths.clear();
+    document.querySelectorAll(".file-select-check").forEach((cb) => {
+      cb.checked = false;
+      cb.closest(".file-card, .file-list-row")?.classList.remove("bulk-selected");
+    });
+    updateBulkBar();
+  }
+
+  async function bulkCompress() {
+    if (!selectedPaths.size) return;
+    const paths = Array.from(selectedPaths);
+    const defaultOut = `${currentPath || "~"}/archive_${Date.now()}.zip`;
+    const output = prompt("Output archive path:", defaultOut);
+    if (!output) return;
+    try {
+      await apiFetch("/api/fileop/compress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: paths[0], sources: paths, output }),
+      });
+      showToast(`Compressed ${paths.length} item(s)`);
+      clearSelection();
+      browseDirectory(currentPath);
+    } catch (e) {
+      showToast(e.message || "Compress failed", "error");
+    }
+  }
+
+  async function bulkMove() {
+    if (!selectedPaths.size) return;
+    const paths = Array.from(selectedPaths);
+    const target = prompt("Move selected items to directory:", currentPath || "~");
+    if (!target) return;
+    try {
+      const data = await apiFetch("/api/fileop/batch-move-paths", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths, target }),
+      });
+      showToast(data.message || `Moved ${paths.length} item(s)`);
+      clearSelection();
+      browseDirectory(currentPath);
+    } catch (e) {
+      showToast(e.message || "Move failed", "error");
+    }
+  }
+
+  async function bulkTrash() {
+    if (!selectedPaths.size) return;
+    const paths = Array.from(selectedPaths);
+    if (!confirm(`Move ${paths.length} selected item(s) to Trash?`)) return;
+    try {
+      const data = await apiFetch("/api/fileop/batch-trash", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths }),
+      });
+      showToast(data.message || `Trashed ${paths.length} item(s)`);
+      clearSelection();
+      browseDirectory(currentPath);
+    } catch (e) {
+      showToast(e.message || "Trash failed", "error");
+    }
+  }
+
   function renderGrid(entries, container) {
     const grid = document.createElement("div");
     grid.className = "files-grid";
@@ -1543,7 +1688,10 @@ const Explorer = (() => {
       const size = entry.is_dir
         ? ""
         : `<div class="file-size">${entry.size_formatted || formatSize(entry.size)}</div>`;
-      card.innerHTML = `<div class="file-icon">${icon}</div><div class="file-name">${escapeHtml(entry.name)}</div>${size}`;
+      card.innerHTML = `<input type="checkbox" class="file-select-check" data-path="${escapeHtml(entry.path)}" title="Select"><div class="file-icon">${icon}</div><div class="file-name">${escapeHtml(entry.name)}</div>${size}`;
+      const cb = card.querySelector(".file-select-check");
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", (e) => togglePathSelection(entry.path, e.target.checked, card));
       card.addEventListener("click", () => onEntryClick(entry, card));
       card.addEventListener("dblclick", () => onEntryDblClick(entry));
       grid.appendChild(card);
@@ -1571,11 +1719,14 @@ const Explorer = (() => {
         : "—";
       const perms = entry.permissions || "";
       row.innerHTML = `
-                <span class="row-icon">${icon}</span>
+                <span class="row-icon"><input type="checkbox" class="file-select-check" data-path="${escapeHtml(entry.path)}" title="Select"> ${icon}</span>
                 <span class="row-name">${escapeHtml(entry.name)}</span>
                 <span class="row-size">${size}</span>
                 <span class="row-modified">${mod}</span>
                 <span class="row-perms">${escapeHtml(perms)}</span>`;
+      const cb = row.querySelector(".file-select-check");
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", (e) => togglePathSelection(entry.path, e.target.checked, row));
       row.addEventListener("click", () => onEntryClick(entry, row));
       row.addEventListener("dblclick", () => onEntryDblClick(entry));
       wrap.appendChild(row);
@@ -1636,15 +1787,15 @@ const Explorer = (() => {
       )
       .join("");
 
-    const safePath = entry.path.replace(/'/g, "\\'");
+    const safeAttrPath = escapeAttr(entry.path);
     const actions = entry.is_dir
-      ? `<button class="info-action-btn" onclick="Explorer.navigateTo('${safePath}')">📂 Open</button>
-               <button class="info-action-btn" onclick="Explorer.sendToChat('Browse ${entry.path}')">💬 Chat</button>`
-      : `<button class="info-action-btn" onclick="Explorer.openFile('${safePath}')">🚀 Open</button>
-               <button class="info-action-btn" onclick="Explorer.previewFile('${safePath}')">👁️ Preview</button>
-               <button class="info-action-btn" onclick="Explorer.sendToChat('Show metadata for ${entry.path}')">ℹ️ Info</button>
-               <button class="info-action-btn" onclick="Explorer.sendToChat('Copy ${entry.path} to ...')">📋 Copy</button>
-               <button class="info-action-btn danger" onclick="Explorer.sendToChat('Delete ${entry.path}')">🗑️ Delete</button>`;
+      ? `<button class="info-action-btn" data-exp-action="navigate" data-exp-path="${safeAttrPath}">📂 Open</button>
+               <button class="info-action-btn" data-exp-action="chat" data-exp-msg="${escapeAttr("Browse " + entry.path)}">💬 Chat</button>`
+      : `<button class="info-action-btn" data-exp-action="open" data-exp-path="${safeAttrPath}">🚀 Open</button>
+               <button class="info-action-btn" data-exp-action="preview" data-exp-path="${safeAttrPath}">👁️ Preview</button>
+               <button class="info-action-btn" data-exp-action="chat" data-exp-msg="${escapeAttr("Show metadata for " + entry.path)}">ℹ️ Info</button>
+               <button class="info-action-btn" data-exp-action="chat" data-exp-msg="${escapeAttr("Copy " + entry.path + " to ...")}">📋 Copy</button>
+               <button class="info-action-btn danger" data-exp-action="chat" data-exp-msg="${escapeAttr("Delete " + entry.path)}">🗑️ Delete</button>`;
 
     el("infoPanelContent").innerHTML = `
             <div class="info-panel-icon">${icon}</div>
@@ -1966,6 +2117,7 @@ const Explorer = (() => {
 
     el("viewGrid").addEventListener("click", () => setViewMode("grid"));
     el("viewList").addEventListener("click", () => setViewMode("list"));
+    el("explorerSelectAll")?.addEventListener("click", toggleSelectAll);
 
     el("explorerSearchToggleFilters").addEventListener("click", () => {
       const f = el("explorerFilters");
@@ -2053,16 +2205,21 @@ const Explorer = (() => {
         el("explorerSearchInput").focus();
       }
 
-      // 2. Ctrl+K or Cmd+K: Quick focus search anywhere
+      // 2. Ctrl+K or Cmd+K: Open global Command Palette
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        const navExplorer = document.getElementById("nav-explorer");
-        if (navExplorer) navExplorer.click();
-        setTimeout(() => el("explorerSearchInput")?.focus(), 50);
+        openCommandPalette();
       }
 
-      // 3. Escape key: Close open modals, popups or previews
+      // 2b. Ctrl+B or Cmd+B: Toggle sidebar rail
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        document.getElementById("sidebar")?.classList.toggle("collapsed");
+      }
+
+      // 3. Escape key: Close Command Palette, modals, popups or previews
       if (e.key === "Escape") {
+        closeCommandPalette();
         document.querySelectorAll(".modal.active, .popup.active, .overlay.active").forEach((m) => {
           m.classList.remove("active");
         });
@@ -2115,12 +2272,12 @@ const Explorer = (() => {
         if (data.data?.binary) {
           area.innerHTML = `<div class="file-preview-msg">
                         <p>🔒 Binary file (${escapeHtml(data.data.extension || "")})</p>
-                        <button class="info-action-btn" onclick="Explorer.openFile('${path.replace(/'/g, "\\'")}')">🚀 Open with system app</button>
+                        <button class="info-action-btn" data-exp-action="open" data-exp-path="${escapeAttr(path)}">🚀 Open with system app</button>
                     </div>`;
         } else if (data.data?.too_large) {
           area.innerHTML = `<div class="file-preview-msg">
                         <p>📦 File too large for preview (${formatSize(data.data.size)})</p>
-                        <button class="info-action-btn" onclick="Explorer.openFile('${path.replace(/'/g, "\\'")}')">🚀 Open with system app</button>
+                        <button class="info-action-btn" data-exp-action="open" data-exp-path="${escapeAttr(path)}">🚀 Open with system app</button>
                     </div>`;
         } else {
           area.innerHTML = `<div class="file-preview-msg"><p>⚠️ ${escapeHtml(data.message)}</p></div>`;
@@ -2129,6 +2286,31 @@ const Explorer = (() => {
       }
 
       const d = data.data;
+      if (d.kind === "image" && d.image_base64) {
+        const cleanB64 = safeBase64(d.image_base64);
+        area.innerHTML = `
+                <div class="file-preview-header">
+                    <span>🖼️ Image · ${escapeHtml(d.extension || "")} · ${formatSize(d.size)}</span>
+                    <button class="explorer-btn" data-exp-action="open" data-exp-path="${escapeAttr(path)}">🚀 Open</button>
+                </div>
+                ${cleanB64 ? `<img class="file-preview-image" src="data:${escapeAttr(d.mime || "image/png")};base64,${cleanB64}" alt="Preview"/>` : `<p>Invalid image data</p>`}`;
+        return;
+      }
+
+      if (d.kind === "media") {
+        const dur = d.duration_seconds ? `${Math.floor(d.duration_seconds / 60)}:${String(Math.floor(d.duration_seconds % 60)).padStart(2, "0")}` : "?";
+        area.innerHTML = `
+                <div class="file-preview-header">
+                    <span>🎵 Media · ${dur} · ${formatSize(d.size)}</span>
+                    <button class="explorer-btn" data-exp-action="open" data-exp-path="${escapeAttr(path)}">🚀 Open</button>
+                </div>
+                <div class="results-metadata" style="margin-top:8px">
+                    <div><strong>Format:</strong> ${escapeHtml(d.format || d.extension || "?")}</div>
+                    ${d.bitrate_kbps ? `<div><strong>Bitrate:</strong> ${d.bitrate_kbps} kbps</div>` : ""}
+                </div>`;
+        return;
+      }
+
       const ext = d.extension || "";
       const lang =
         {
@@ -2156,7 +2338,7 @@ const Explorer = (() => {
       area.innerHTML = `
                 <div class="file-preview-header">
                     <span>📄 Preview · ${d.lines} lines${d.truncated ? " (truncated)" : ""} · ${formatSize(d.size)}</span>
-                    <button class="explorer-btn" onclick="Explorer.openFile('${path.replace(/'/g, "\\'")}')">🚀 Open</button>
+                    <button class="explorer-btn" data-exp-action="open" data-exp-path="${escapeAttr(path)}">🚀 Open</button>
                 </div>
                 <pre class="file-preview-code" data-lang="${lang}"><code>${escapeHtml(d.content)}</code></pre>`;
     } catch (err) {
@@ -2164,14 +2346,32 @@ const Explorer = (() => {
     }
   }
 
-  return { init, navigateTo, sendToChat, clearSearch, openFile, previewFile };
+  async function pickNativeFolder() {
+    if (!window.aegisDesktop?.pickFolder) return;
+    const chosen = await window.aegisDesktop.pickFolder("Open Folder in AEGIS Explorer");
+    if (chosen) navigate(chosen);
+  }
+
+  return {
+    init,
+    navigateTo,
+    sendToChat,
+    clearSearch,
+    openFile,
+    previewFile,
+    pickNativeFolder,
+    bulkCompress,
+    bulkMove,
+    bulkTrash,
+    clearSelection,
+  };
 })();
 
 /* ══════════════════════════════════════════════════════
    PHASE 2 — JAVASCRIPT
    ══════════════════════════════════════════════════════ */
 
-const API = 'http://localhost:8000';
+const API = API_BASE;
 
 // ── Utilities ────────────────────────────────────────────────────────────────
 
@@ -2326,8 +2526,10 @@ async function desktopDisplayInfo() {
 function schedulerTriggerChanged() {
     const type = document.getElementById('jobTriggerType').value;
     const iG = document.getElementById('jobIntervalGroup');
+    const cG = document.getElementById('jobCronGroup');
     const dG = document.getElementById('jobDatetimeGroup');
     if (iG) iG.style.display = (type === 'interval') ? '' : 'none';
+    if (cG) cG.style.display = (type === 'cron') ? '' : 'none';
     if (dG) dG.style.display = (type === 'datetime') ? '' : 'none';
 }
 
@@ -2342,6 +2544,8 @@ async function schedulerCreateJob() {
     let triggerData = {};
     if (triggerType === 'interval') {
         triggerData = { interval: document.getElementById('jobInterval').value || '1h' };
+    } else if (triggerType === 'cron') {
+        triggerData = { cron: (document.getElementById('jobCron')?.value || '').trim() };
     } else if (triggerType === 'datetime') {
         triggerData = { datetime: document.getElementById('jobDatetime').value };
     }
@@ -2388,9 +2592,9 @@ async function schedulerLoadJobs() {
 
     const rows = jobs.map(j => `
         <tr>
-            <td>${j.name}</td>
-            <td>${j.trigger_type}</td>
-            <td>${j.action_type}</td>
+            <td>${escapeHtml(j.name)}</td>
+            <td>${escapeHtml(j.trigger_type)}</td>
+            <td>${escapeHtml(j.action_type)}</td>
             <td><span class="job-badge ${j.enabled ? 'enabled' : 'disabled'}">${j.enabled ? 'ON' : 'OFF'}</span></td>
             <td>${j.next_run ? new Date(j.next_run).toLocaleString() : '—'}</td>
             <td>${j.run_count}</td>
@@ -3112,14 +3316,14 @@ function speakJarvis(text) {
         const pill = document.getElementById("jarvisVoiceToggle");
         const label = document.getElementById("jarvisVoiceLabel");
         if (pill) pill.classList.add("active");
-        if (label) label.textContent = "J.A.R.V.I.S. SPEAKING…";
+        if (label) label.textContent = "Speaking…";
     };
 
     utterance.onend = () => {
         setAiState("idle");
         const label = document.getElementById("jarvisVoiceLabel");
-        if (label && jarvisVoiceEnabled) label.textContent = "J.A.R.V.I.S. VOICE: ON";
-        else if (label) label.textContent = "J.A.R.V.I.S. VOICE: OFF";
+        if (label && jarvisVoiceEnabled) label.textContent = "Voice On";
+        else if (label) label.textContent = "Voice";
     };
 
     utterance.onerror = () => {
@@ -3137,14 +3341,14 @@ function toggleJarvisVoiceMode(explicitGreeting = false) {
     if (jarvisVoiceEnabled || explicitGreeting) {
         jarvisVoiceEnabled = true;
         if (pill) pill.classList.add("active");
-        if (label) label.textContent = "J.A.R.V.I.S. VOICE: ON";
-        showToast("🎙️ J.A.R.V.I.S. Voice Mode Activated", "info");
+        if (label) label.textContent = "Voice On";
+        showToast("🎙️ Voice Feedback Enabled", "info");
         speakJarvis(getAdaptiveJarvisGreeting());
     } else {
         if (pill) pill.classList.remove("active");
-        if (label) label.textContent = "J.A.R.V.I.S. VOICE: OFF";
+        if (label) label.textContent = "Voice";
         window.speechSynthesis.cancel();
-        showToast("J.A.R.V.I.S. Voice Mode Standby", "info");
+        showToast("Voice Feedback Off", "info");
     }
 }
 
@@ -3301,100 +3505,13 @@ function stopContinuousVoice() {
     showToast("Hands-free voice mode paused", "info");
 }
 
-function speakSuggestion(text) {
-    const chatInput = document.getElementById("chatInput");
-    if (chatInput) {
-        chatInput.value = text;
-    }
-    if (!jarvisVoiceEnabled) {
-        toggleJarvisVoiceMode(true);
-    } else {
-        speakJarvis(`Executing directive: ${text}`);
-    }
-    setTimeout(() => {
-        const form = document.getElementById("chatForm");
-        if (form) form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-    }, 1000);
-}
-
-// Insert suggestion text into chat input without auto-submitting.
-// Replaced by the Alpine chat store's suggest(); kept as a no-op-safe global
-// for any legacy onclick references.
-function insertSuggestion(text) {
-    const chatInput = document.getElementById("chatInput");
-    if (chatInput) {
-        chatInput.value = text;
-        chatInput.focus();
-        chatInput.style.height = "auto";
-        chatInput.style.height = chatInput.scrollHeight + "px";
-    }
-}
-
-// ═══════════════════════════════════════════════════════════
-// INTELLIGENT SPOKEN SUMMARY SYNTHESIZER
-// ═══════════════════════════════════════════════════════════
-function synthesizeIntelligentSpokenSummary(type, payload) {
-    if (type === "plan") {
-        const steps = payload.steps || [];
-        const count = steps.length;
-        const goal = payload.summary || payload.goal || "your directive";
-        return `Boss, I have constructed an optimized ${count}-step plan to ${goal}. Shall I execute?`;
-    }
-    if (type === "execution") {
-        const completed = payload.completed_steps || 0;
-        const failed = payload.failed_steps || 0;
-        if (failed === 0) {
-            return `Execution complete, Boss. All ${completed} actions were executed successfully.`;
-        } else {
-            return `Execution finished, Boss. ${completed} steps succeeded, but ${failed} steps encountered an issue.`;
-        }
-    }
-    if (type === "error") {
-        return `Boss, the request encountered an issue: ${payload}.`;
-    }
-    return String(payload);
-}
-
-// 100% Offline Speech Synthesis Caller
-async function speakJarvisOffline(text) {
-    try {
-        setAiState("speaking");
-        const pill = document.getElementById("jarvisVoiceToggle");
-        const label = document.getElementById("jarvisVoiceLabel");
-        if (pill) pill.classList.add("active");
-        if (label) label.textContent = "J.A.R.V.I.S. SPEAKING…";
-
-        // Try local backend offline TTS endpoint first (/api/voice/speak)
-        const res = await apiFetch("/api/voice/speak", {
-            method: "POST",
-            body: JSON.stringify({ text: text, rate: 165, volume: 1.0, voice: "en-gb" })
-        });
-
-        if (!res.ok) {
-            // Fallback to local audio synthesis
-            speakJarvis(text);
-        } else {
-            setTimeout(() => {
-                setAiState("idle");
-                if (label && jarvisVoiceEnabled) label.textContent = "J.A.R.V.I.S. VOICE: ON";
-            }, 1200);
-        }
-    } catch (err) {
-        speakJarvis(text);
-    }
-}
-
-// Wire J.A.R.V.I.S. Voice & Arc Reactor
+// Wire Voice Feedback Toggle
 document.addEventListener("DOMContentLoaded", () => {
     const toggleBtn = document.getElementById("jarvisVoiceToggle");
-    const initBtn = document.getElementById("initJarvisVoiceBtn");
     const contBtn = document.getElementById("jarvisContinuousMicBtn");
-    const aiCore = document.getElementById("aiCore");
 
     if (toggleBtn) toggleBtn.addEventListener("click", () => toggleJarvisVoiceMode());
-    if (initBtn) initBtn.addEventListener("click", () => toggleJarvisVoiceMode(true));
     if (contBtn) contBtn.addEventListener("click", () => toggleContinuousHandsFreeVoice());
-    if (aiCore) aiCore.addEventListener("click", () => toggleContinuousHandsFreeVoice());
 
     if ('speechSynthesis' in window) {
         window.speechSynthesis.onvoiceschanged = () => {

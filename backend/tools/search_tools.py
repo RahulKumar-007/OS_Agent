@@ -3,6 +3,7 @@ Advanced search tools for the filesystem agent.
 Handles: fuzzy filename search, search by extension/size/date/owner, hidden files, recursive search,
 document content search (PDF, Office, images via OCR, code files), semantic/natural language search.
 """
+import asyncio
 import os
 import stat
 import pwd
@@ -12,6 +13,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Dict, Optional
 from tools.base import Tool, ToolResult
+from tools.common import format_size as _format_size
 from tools.extraction_tools import extract_text_from_file, SUPPORTED_EXTENSIONS, BINARY_DOCUMENT_EXTENSIONS, IMAGE_EXTENSIONS
 
 # Directories to always skip when walking the filesystem.
@@ -22,17 +24,6 @@ SKIP_DIRS = {
     "build", "dist", ".mypy_cache", ".pytest_cache",
     "site-packages", "lib",
 }
-
-
-def _format_size(size_bytes: int) -> str:
-    """Human-readable file size."""
-    if size_bytes == 0:
-        return "0 B"
-    for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if size_bytes < 1024:
-            return f"{size_bytes:.1f} {unit}" if unit != "B" else f"{size_bytes} B"
-        size_bytes /= 1024
-    return f"{size_bytes:.1f} PB"
 
 
 def _parse_size(size_str: str) -> Optional[int]:
@@ -382,14 +373,22 @@ class SearchByContentTool(Tool):
 
             cmd.extend(["--", query, path])
 
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
             )
+            try:
+                stdout_b, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+                return ToolResult(success=False, message="Search timed out (>30s)")
 
-            file_paths = [p.strip() for p in result.stdout.strip().split("\n") if p.strip()]
+            file_paths = [p.strip() for p in stdout_b.decode(errors="replace").strip().split("\n") if p.strip()]
             file_paths = file_paths[:max_results]
 
             results = []
@@ -417,8 +416,6 @@ class SearchByContentTool(Tool):
                 },
                 message=f"Found {len(results)} files containing '{query}'",
             )
-        except subprocess.TimeoutExpired:
-            return ToolResult(success=False, message="Search timed out (>30s)")
         except FileNotFoundError:
             return ToolResult(success=False, message="grep not found on this system")
         except Exception as e:
@@ -510,41 +507,41 @@ class SearchDocumentsTool(Tool):
         if not files_to_search:
             return ToolResult(success=True, data={"results": [], "total": 0, "search_path": path}, message="No supported documents found")
 
-        # Search each file
-        results = []
-        errors = []
-        query_lower = query.lower() if not case_sensitive else query
+        # Search each file in worker thread so PDF/OCR extraction does not block the event loop
+        def _search_docs_sync():
+            res = []
+            errs = []
+            q_lower = query.lower() if not case_sensitive else query
+            for fp in files_to_search:
+                if len(res) >= max_results:
+                    break
+                try:
+                    extraction = extract_text_from_file(fp, max_pages, ocr_language)
+                    text = extraction.get("text", "")
+                    if not text:
+                        continue
+                    if case_sensitive:
+                        matches = list(_find_all_matches(text, query, context_chars))
+                    else:
+                        matches = list(_find_all_matches(text, q_lower, context_chars))
+                    if matches:
+                        st = os.stat(fp)
+                        res.append({
+                            "path": fp,
+                            "name": os.path.basename(fp),
+                            "extension": os.path.splitext(fp)[1].lower(),
+                            "size": st.st_size,
+                            "size_formatted": _format_size(st.st_size),
+                            "method": extraction.get("method", "unknown"),
+                            "match_count": len(matches),
+                            "matches": matches[:5],
+                            "text_length": len(text),
+                        })
+                except Exception as e:
+                    errs.append({"path": fp, "error": str(e)})
+            return res, errs
 
-        for fp in files_to_search:
-            if len(results) >= max_results:
-                break
-            try:
-                extraction = extract_text_from_file(fp, max_pages, ocr_language)
-                text = extraction.get("text", "")
-                if not text:
-                    continue
-
-                # Search in extracted text
-                if case_sensitive:
-                    matches = list(_find_all_matches(text, query, context_chars))
-                else:
-                    matches = list(_find_all_matches(text, query_lower, context_chars))
-
-                if matches:
-                    st = os.stat(fp)
-                    results.append({
-                        "path": fp,
-                        "name": os.path.basename(fp),
-                        "extension": os.path.splitext(fp)[1].lower(),
-                        "size": st.st_size,
-                        "size_formatted": _format_size(st.st_size),
-                        "method": extraction.get("method", "unknown"),
-                        "match_count": len(matches),
-                        "matches": matches[:5],  # Show first 5 context snippets
-                        "text_length": len(text),
-                    })
-            except Exception as e:
-                errors.append({"path": fp, "error": str(e)})
+        results, errors = await asyncio.to_thread(_search_docs_sync)
 
         # Sort by match count (relevance)
         results.sort(key=lambda r: r["match_count"], reverse=True)
@@ -944,7 +941,6 @@ class SearchCodeTool(Tool):
             "scala": {".scala"},
             "shell": {".sh", ".bash", ".zsh"},
             "sql": {".sql"},
-            "rust": {".rs"},
         }
 
         if language:

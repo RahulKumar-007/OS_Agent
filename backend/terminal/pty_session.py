@@ -86,10 +86,34 @@ class PtySession:
 
     def close(self):
         if self.pid:
+            pid = self.pid
             try:
-                os.kill(self.pid, signal.SIGTERM)
+                os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
+            # Reap child process to prevent <defunct> zombies
+            import time as _time
+            reaped = False
+            for _ in range(6):
+                try:
+                    waited_pid, _ = os.waitpid(pid, os.WNOHANG)
+                    if waited_pid != 0:
+                        reaped = True
+                        break
+                except ChildProcessError:
+                    reaped = True
+                    break
+                _time.sleep(0.05)
+            if not reaped:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    os.waitpid(pid, 0)
+                except ChildProcessError:
+                    pass
+            self.pid = None
         if self.fd is not None:
             try:
                 os.close(self.fd)

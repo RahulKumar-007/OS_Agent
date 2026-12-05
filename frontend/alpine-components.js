@@ -3,7 +3,6 @@
  * Loaded before app.js; registers via the `alpine:init` event.
  *
  * Migrated slices (framework-first, reactive data + templates):
- *   - startup mode selection (Alpine.data 'startupMode')
  *   - chat / execution-plan flow (Alpine.store 'chat')
  *   - web intelligence hub  (Alpine.data 'webIntel')
  *
@@ -17,6 +16,93 @@ function fmtTime() {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
 }
+
+// ─────────────────────────────────────────────────────────────
+// Session Bearer Token Bootstrap (Electron IPC / URL hash / sessionStorage)
+// ─────────────────────────────────────────────────────────────
+(function bootstrapAegisAuth() {
+  let token = "";
+  let tokenPromptShown = false;
+
+  // Check URL hash (#token=...) or query (?token=...) and strip from address bar
+  try {
+    const hashMatch = window.location.hash.match(/token=([^&]+)/);
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlToken = hashMatch ? decodeURIComponent(hashMatch[1]) : (urlParams.get("token") || "");
+    if (urlToken) {
+      token = urlToken.trim();
+      sessionStorage.setItem("aegis_token", token);
+      urlParams.delete("token");
+      const cleanSearch = urlParams.toString();
+      const cleanUrl = window.location.pathname + (cleanSearch ? `?${cleanSearch}` : "");
+      window.history.replaceState(null, "", cleanUrl);
+    } else {
+      token = sessionStorage.getItem("aegis_token") || "";
+    }
+  } catch {
+    // ignore
+  }
+
+  window.__aegisToken = token;
+  window.__aegisAuthReady = (async () => {
+    if (!window.__aegisToken && window.aegisDesktop?.getAuthToken) {
+      try {
+        const ipcTok = await window.aegisDesktop.getAuthToken();
+        if (ipcTok) {
+          window.__aegisToken = String(ipcTok).trim();
+          sessionStorage.setItem("aegis_token", window.__aegisToken);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return window.__aegisToken;
+  })();
+
+  window.aegisWsUrl = async function (path) {
+    await window.__aegisAuthReady;
+    const base = new URL(typeof API_BASE !== "undefined" ? API_BASE : window.location.origin);
+    const wsProto = base.protocol === "https:" ? "wss:" : "ws:";
+    const tok = window.__aegisToken ? `?token=${encodeURIComponent(window.__aegisToken)}` : "";
+    return `${wsProto}//${base.host}${path}${tok}`;
+  };
+
+  window.aegisAuthUrl = function (url) {
+    if (!window.__aegisToken) return url;
+    const sep = url.includes("?") ? "&" : "?";
+    return `${url}${sep}token=${encodeURIComponent(window.__aegisToken)}`;
+  };
+
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async function (input, init = {}) {
+    const urlStr = typeof input === "string" ? input : (input?.url || "");
+    const isApiCall = urlStr.includes("/api/");
+    if (isApiCall) {
+      await window.__aegisAuthReady;
+      if (window.__aegisToken) {
+        const headers = new Headers(init.headers || (typeof input !== "string" && input?.headers) || {});
+        if (!headers.has("Authorization")) {
+          headers.set("Authorization", `Bearer ${window.__aegisToken}`);
+        }
+        init = { ...init, headers };
+      }
+    }
+    const res = await origFetch(input, init);
+    if (isApiCall && res.status === 401 && !tokenPromptShown && !window.aegisDesktop?.isNative) {
+      tokenPromptShown = true;
+      const entered = window.prompt("AEGIS API authentication is enabled. Paste the session token from your backend terminal:");
+      if (entered && entered.trim()) {
+        window.__aegisToken = entered.trim();
+        sessionStorage.setItem("aegis_token", window.__aegisToken);
+        tokenPromptShown = false;
+        const headers = new Headers(init.headers || {});
+        headers.set("Authorization", `Bearer ${window.__aegisToken}`);
+        return origFetch(input, { ...init, headers });
+      }
+    }
+    return res;
+  };
+})();
 
 document.addEventListener("alpine:init", () => {
   // ─────────────────────────────────────────────────────────────
@@ -39,72 +125,236 @@ document.addEventListener("alpine:init", () => {
   });
 
   // ─────────────────────────────────────────────────────────────
-  // Chat / execution-plan flow
+  // Chat / execution-plan flow (WebSocket streaming + HTTP fallback)
   // ─────────────────────────────────────────────────────────────
   Alpine.store("chat", {
     messages: [],       // { kind:'user'|'agent'|'plan'|'report', ... }
-    thinking: null,     // { done, steps, duration } | null
+    thinking: null,     // { done, steps, duration, streamPreview, statusText, tokenCount } | null
     executing: false,
+    liveSteps: [],
     busy: false,
+    conversationId: null,
+    activeTaskId: null,
+    executionMode: "auto", // "auto" | "plan" | "react"
+    promptHistory: [],
+    promptHistIdx: -1,
+    _streamingMsgIdx: -1,
+    _ws: null,
+    _wsRetryDelay: 1000,
+    _wsReconnectTimer: null,
+    _thinkStartedAt: 0,
 
-    // Uncontrolled textarea bridging: reads/writes the DOM element so the
-    // voice module's direct `.value` writes and form.submit() dispatches
-    // keep working untouched.
     inputEl: null,
+
+    init() {
+      this.connectWs();
+    },
+
+    async connectWs() {
+      if (this._ws && (this._ws.readyState === WebSocket.OPEN || this._ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      try {
+        const wsUrl = await window.aegisWsUrl("/ws");
+        const sock = new WebSocket(wsUrl);
+        this._ws = sock;
+
+        sock.onopen = () => {
+          this._wsRetryDelay = 1000;
+        };
+
+        sock.onmessage = (event) => {
+          let msg;
+          try {
+            msg = JSON.parse(event.data);
+          } catch {
+            return;
+          }
+
+          if (msg.type === "status" && this.thinking && !this.thinking.done) {
+            this.thinking.statusText = msg.message || "Reasoning…";
+          } else if (msg.type === "token" && this.thinking && !this.thinking.done) {
+            this.thinking.tokenCount = (this.thinking.tokenCount || 0) + 1;
+            this.thinking.statusText = `Drafting execution plan (${this.thinking.tokenCount} chunks)…`;
+          } else if (msg.type === "chat_token") {
+            this.thinking = null;
+            if (this._streamingMsgIdx < 0 || !this.messages[this._streamingMsgIdx]) {
+              this.messages.push({ kind: "agent", text: msg.content || "", ts: fmtTime() });
+              this._streamingMsgIdx = this.messages.length - 1;
+            } else {
+              this.messages[this._streamingMsgIdx].text += msg.content || "";
+            }
+          } else if (msg.type === "chat_complete") {
+            this.thinking = null;
+            this.executing = false;
+            this.busy = false;
+            this.activeTaskId = null;
+            this.conversationId = msg.conversation_id || this.conversationId;
+            if (this._streamingMsgIdx >= 0 && this.messages[this._streamingMsgIdx]) {
+              this.messages[this._streamingMsgIdx].text = msg.reply || this.messages[this._streamingMsgIdx].text;
+            } else {
+              this.messages.push({ kind: "agent", text: msg.reply || "", ts: fmtTime() });
+            }
+            this._streamingMsgIdx = -1;
+            setAiState("idle");
+            loadSystemStatus();
+          } else if (msg.type === "plan") {
+            const elapsed = this._thinkStartedAt ? ((Date.now() - this._thinkStartedAt) / 1000).toFixed(1) : "0.8";
+            this.conversationId = msg.conversation_id || this.conversationId;
+            this.thinking = { done: true, steps: msg.plan?.steps || [], duration: elapsed, streamPreview: "", statusText: "Plan ready" };
+            this._finishPlan(msg.plan, msg.task_id, msg.auto_approved);
+          } else if (msg.type === "step_complete") {
+            this.liveSteps.push(msg.result);
+          } else if (msg.type === "execution_complete") {
+            this.executing = false;
+            this.busy = false;
+            this.activeTaskId = null;
+            this.liveSteps = [];
+            this.messages.push({ kind: "report", report: msg.report, rawOpen: false, ts: fmtTime() });
+            setAiState("speaking");
+            setTimeout(() => setAiState("idle"), 1600);
+            loadSystemStatus();
+          } else if (msg.type === "cancelled") {
+            this.thinking = null;
+            this.executing = false;
+            this.busy = false;
+            this.activeTaskId = null;
+            this._streamingMsgIdx = -1;
+            setAiState("idle");
+            this.messages.push({ kind: "agent", text: "⏹️ Request cancelled.", ts: fmtTime() });
+          } else if (msg.type === "rejected") {
+            this.messages.push({
+              kind: "agent",
+              text: "❌ Plan rejected. Let me know if you want to try something different.",
+              ts: fmtTime(),
+            });
+          } else if (msg.type === "error") {
+            this.thinking = null;
+            this.executing = false;
+            this.liveSteps = [];
+            this.busy = false;
+            this.activeTaskId = null;
+            this._streamingMsgIdx = -1;
+            setAiState("idle");
+            this.messages.push({
+              kind: "agent",
+              text: `❌ Error: ${msg.message || "Request failed"}`,
+              ts: fmtTime(),
+            });
+          }
+        };
+
+        sock.onclose = () => {
+          this._ws = null;
+          clearTimeout(this._wsReconnectTimer);
+          const delay = this._wsRetryDelay;
+          this._wsRetryDelay = Math.min(this._wsRetryDelay * 2, 30000);
+          this._wsReconnectTimer = setTimeout(() => this.connectWs(), delay);
+        };
+
+        sock.onerror = () => {
+          // onclose handles reconnect
+        };
+      } catch {
+        // Fall back to HTTP if WebSocket constructor fails
+      }
+    },
+
+    _finishPlan(plan, taskId, backendAutoApproved = null) {
+      const autoApprove =
+        backendAutoApproved !== null
+          ? Boolean(backendAutoApproved)
+          : (permissionMode === "allow_session" ||
+             (permissionMode === "allow_safe" && !plan.has_destructive_steps && plan.max_risk_tier === "read_only"));
+      setTimeout(() => {
+        this.thinking = null;
+        this.busy = false;
+        this.messages.push({ kind: "plan", plan, taskId, ts: fmtTime() });
+        if (jarvisVoiceEnabled && plan?.summary) {
+          speakJarvis(`Plan ready: ${plan.summary}`);
+        } else {
+          setAiState("speaking");
+          setTimeout(() => setAiState("idle"), 1600);
+        }
+        if (autoApprove) setTimeout(() => this.approve(taskId), 350);
+      }, 250);
+    },
 
     send() {
       const el = this.inputEl;
       if (!el) return;
       const message = el.value.trim();
       if (!message || this.busy) return;
+      this.promptHistory.push(message);
+      this.promptHistIdx = this.promptHistory.length;
       el.value = "";
       this.resizeInput(el);
       this.messages.push({ kind: "user", text: message, ts: fmtTime() });
-      this.thinking = { done: false, steps: [], duration: null };
+      this._thinkStartedAt = Date.now();
+      this._streamingMsgIdx = -1;
+      const taskId = (crypto?.randomUUID ? crypto.randomUUID() : `t-${Date.now()}`);
+      this.activeTaskId = taskId;
+      this.thinking = { done: false, steps: [], duration: null, streamPreview: "", statusText: "Routing intent & selecting tools…", tokenCount: 0 };
       this.busy = true;
       setAiState("thinking");
+
+      if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+        this._ws.send(JSON.stringify({
+          type: "chat",
+          task_id: taskId,
+          message,
+          conversation_id: this.conversationId,
+          mode: this.executionMode || "auto",
+          permission_mode: permissionMode || "ask_each",
+          stream: true,
+        }));
+        return;
+      }
 
       fetch(`${API_BASE}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({
+          task_id: taskId,
+          message,
+          conversation_id: this.conversationId,
+          mode: this.executionMode || "auto",
+          permission_mode: permissionMode || "ask_each",
+        }),
       })
         .then(async (res) => {
           if (!res.ok) {
             const err = await res.json().catch(() => ({}));
             this.thinking = null;
             this.busy = false;
+            this.activeTaskId = null;
             setAiState("idle");
             this.messages.push({
               kind: "agent",
-              text: `❌ Error: ${err.detail || "Failed to create plan"}`,
+              text: `❌ Error: ${err.detail || "Failed to process request"}`,
               ts: fmtTime(),
             });
             return;
           }
           const data = await res.json();
-          this.thinking = { done: true, steps: data.plan?.steps || [], duration: "0.8" };
-          const plan = data.plan;
-          const taskId = data.task_id;
-          const autoApprove =
-            permissionMode === "allow_session" ||
-            (permissionMode === "allow_safe" && !plan.has_destructive_steps);
-          setTimeout(() => {
+          const elapsed = ((Date.now() - this._thinkStartedAt) / 1000).toFixed(1);
+          this.conversationId = data.conversation_id || this.conversationId;
+          if (data.mode === "chat") {
             this.thinking = null;
             this.busy = false;
-            this.messages.push({ kind: "plan", plan, taskId, ts: fmtTime() });
-            if (jarvisVoiceEnabled && plan?.summary) {
-              speakJarvis(`Boss, plan generated: ${plan.summary}`);
-            } else {
-              setAiState("speaking");
-              setTimeout(() => setAiState("idle"), 1600);
-            }
-            if (autoApprove) setTimeout(() => this.approve(taskId), 500);
-          }, 600);
+            this.activeTaskId = null;
+            this.messages.push({ kind: "agent", text: data.reply || "", ts: fmtTime() });
+            setAiState("idle");
+            loadSystemStatus();
+            return;
+          }
+          this.thinking = { done: true, steps: data.plan?.steps || [], duration: elapsed, streamPreview: "", statusText: "Plan ready" };
+          this._finishPlan(data.plan, data.task_id, data.auto_approved);
         })
         .catch(() => {
           this.thinking = null;
           this.busy = false;
+          this.activeTaskId = null;
           setAiState("idle");
           this.messages.push({
             kind: "agent",
@@ -114,9 +364,31 @@ document.addEventListener("alpine:init", () => {
         });
     },
 
+    async cancel() {
+      const tid = this.activeTaskId;
+      if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+        this._ws.send(JSON.stringify({ type: "cancel", task_id: tid }));
+      } else if (tid) {
+        await fetch(`${API_BASE}/api/tasks/${tid}/cancel`, { method: "POST" }).catch(() => {});
+      }
+      this.thinking = null;
+      this.executing = false;
+      this.busy = false;
+      this.activeTaskId = null;
+      this._streamingMsgIdx = -1;
+      setAiState("idle");
+    },
+
     async approve(taskId) {
       this.executing = true;
+      this.liveSteps = [];
       setAiState("executing");
+
+      if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+        this._ws.send(JSON.stringify({ type: "approve", task_id: taskId }));
+        return;
+      }
+
       try {
         const res = await fetch(`${API_BASE}/api/approve`, {
           method: "POST",
@@ -147,6 +419,10 @@ document.addEventListener("alpine:init", () => {
     },
 
     async reject(taskId) {
+      if (this._ws && this._ws.readyState === WebSocket.OPEN) {
+        this._ws.send(JSON.stringify({ type: "reject", task_id: taskId }));
+        return;
+      }
       try {
         await fetch(`${API_BASE}/api/reject/${taskId}`, { method: "POST" });
         this.messages.push({
@@ -159,12 +435,40 @@ document.addEventListener("alpine:init", () => {
       }
     },
 
+    async undo(taskId, msgRef) {
+      try {
+        const res = await fetch(`${API_BASE}/api/tasks/${taskId}/undo`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.detail || "Undo failed", "error");
+          return;
+        }
+        if (msgRef) {
+          msgRef.undone = true;
+          msgRef.undoMessage = data.message || `Reverted ${data.reverted} action(s)`;
+        }
+        showToast(data.message || "Actions reverted", "success");
+      } catch (e) {
+        showToast(`Undo failed: ${e.message}`, "error");
+      }
+    },
+
     // Fill the input without submitting (suggestion chips).
     suggest(text) {
       if (!this.inputEl) return;
       this.inputEl.value = text;
       this.inputEl.focus();
       this.resizeInput(this.inputEl);
+    },
+
+    newSession() {
+      this.messages = [];
+      this.thinking = null;
+      this.executing = false;
+      this.liveSteps = [];
+      this.busy = false;
+      this.conversationId = null;
+      setAiState("idle");
     },
 
     resizeInput(el) {
@@ -176,6 +480,23 @@ document.addEventListener("alpine:init", () => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         this.send();
+      } else if (e.key === "Escape" && (this.busy || this.executing)) {
+        e.preventDefault();
+        this.cancel();
+      } else if (e.key === "ArrowUp" && this.inputEl && !this.inputEl.value && this.promptHistory.length > 0) {
+        e.preventDefault();
+        this.promptHistIdx = Math.max(0, this.promptHistIdx - 1);
+        this.inputEl.value = this.promptHistory[this.promptHistIdx] || "";
+        this.resizeInput(this.inputEl);
+      } else if (e.key === "ArrowDown" && this.inputEl && this.promptHistory.length > 0) {
+        if (this.promptHistIdx < this.promptHistory.length - 1) {
+          this.promptHistIdx += 1;
+          this.inputEl.value = this.promptHistory[this.promptHistIdx] || "";
+        } else {
+          this.promptHistIdx = this.promptHistory.length;
+          this.inputEl.value = "";
+        }
+        this.resizeInput(this.inputEl);
       }
     },
 
@@ -193,17 +514,6 @@ document.addEventListener("alpine:init", () => {
       }
     },
   });
-
-  // ─────────────────────────────────────────────────────────────
-  // Startup mode selection overlay
-  // ─────────────────────────────────────────────────────────────
-  Alpine.data("startupMode", () => ({
-    visible: true,
-    selectMode(mode) {
-      this.visible = false;
-      Alpine.store("app").selectMode(mode);
-    },
-  }));
 
   // ─────────────────────────────────────────────────────────────
   // Web Intelligence Hub

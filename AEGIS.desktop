@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=AEGIS
+Comment=Autonomous OS Intelligence Desktop App
+Exec=/home/geek69/Projects/OS_Agent/launch.sh
+Icon=/home/geek69/Projects/OS_Agent/frontend/assets/aegis.svg
+Terminal=false
+Categories=Utility;System;Development;
+StartupWMClass=electron

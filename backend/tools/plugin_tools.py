@@ -10,12 +10,15 @@ Makes the agent useful every day with integrations for:
 """
 
 import asyncio
+import ipaddress
 import json
 import os
 import shutil
+import socket
 import subprocess
 import time
 from typing import Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -325,6 +328,50 @@ class HTTPRequestTool(Tool):
         "follow_redirects": "(optional) Follow redirects. Default true.",
     }
 
+    @staticmethod
+    def _validate_url(url: str, allow_private: bool = False) -> Optional[str]:
+        """Validate URL scheme and block SSRF targets (loopback, private, link-local, metadata)."""
+        if not url:
+            return "URL is required"
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return f"Unsupported URL scheme '{parsed.scheme}'; only http/https allowed"
+        host = (parsed.hostname or "").strip().lower()
+        if not host:
+            return "Invalid URL: missing hostname"
+        if allow_private or os.environ.get("AEGIS_ALLOW_PRIVATE_HTTP") == "1":
+            return None
+        if host in ("localhost", "ip6-localhost", "ip6-loopback") or host.endswith(".local"):
+            return f"SSRF blocked: access to local host '{host}' is denied"
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+            for info in infos:
+                ip_str = info[4][0].split("%")[0]
+                ip_obj = ipaddress.ip_address(ip_str)
+                if (
+                    ip_obj.is_private
+                    or ip_obj.is_loopback
+                    or ip_obj.is_link_local
+                    or ip_obj.is_multicast
+                    or ip_obj.is_reserved
+                    or ip_obj.is_unspecified
+                ):
+                    return f"SSRF blocked: resolved IP '{ip_str}' for '{host}' is non-public"
+        except socket.gaierror:
+            # Allow httpx to report DNS failure normally if unresolvable, or block invalid literal
+            try:
+                ip_obj = ipaddress.ip_address(host)
+                if (
+                    ip_obj.is_private
+                    or ip_obj.is_loopback
+                    or ip_obj.is_link_local
+                    or ip_obj.is_unspecified
+                ):
+                    return f"SSRF blocked: IP '{host}' is non-public"
+            except ValueError:
+                pass
+        return None
+
     async def execute(self, args: Dict) -> ToolResult:
         url     = args.get("url", "")
         method  = args.get("method", "GET").upper()
@@ -332,13 +379,18 @@ class HTTPRequestTool(Tool):
         params  = args.get("params") or {}
         timeout = float(args.get("timeout", 30))
         follow  = args.get("follow_redirects", True)
+        allow_private = bool(args.get("allow_private", False))
+
+        url_err = self._validate_url(url, allow_private=allow_private)
+        if url_err:
+            return ToolResult(success=False, message=url_err)
 
         json_body  = args.get("json_body")
         form_data  = args.get("form_data")
         text_body  = args.get("text_body")
 
         try:
-            async with httpx.AsyncClient(follow_redirects=follow, timeout=timeout) as client:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
                 req_kwargs: dict = {"headers": headers, "params": params}
                 if json_body is not None:
                     req_kwargs["json"] = json_body
@@ -348,6 +400,18 @@ class HTTPRequestTool(Tool):
                     req_kwargs["content"] = text_body.encode()
 
                 r = await client.request(method, url, **req_kwargs)
+                hops = 0
+                while follow and r.is_redirect and hops < 5:
+                    next_loc = r.headers.get("location", "")
+                    if not next_loc:
+                        break
+                    from urllib.parse import urljoin
+                    next_url = urljoin(str(r.url), next_loc)
+                    redir_err = self._validate_url(next_url, allow_private=allow_private)
+                    if redir_err:
+                        return ToolResult(success=False, message=f"Redirect blocked: {redir_err}")
+                    r = await client.get(next_url, headers=headers)
+                    hops += 1
 
                 # Try to parse JSON response
                 try:
@@ -439,7 +503,8 @@ class SQLiteListTablesTool(Tool):
             tables = [r[0] for r in cur.fetchall()]
             schemas = {}
             for t in tables:
-                cur.execute(f"PRAGMA table_info({t})")
+                safe_ident = '"' + str(t).replace('"', '""') + '"'
+                cur.execute(f"PRAGMA table_info({safe_ident})")
                 schemas[t] = [{"cid": r[0], "name": r[1], "type": r[2]} for r in cur.fetchall()]
             con.close()
             return ToolResult(

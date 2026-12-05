@@ -37,26 +37,21 @@ def image_to_base64(image_path: str, max_size: int = 800) -> str:
     if not HAS_PIL:
         raise ImportError("PIL/Pillow not installed")
 
-    img = Image.open(image_path)
-
-    # Resize if too large
-    if max(img.size) > max_size:
-        ratio = max_size / max(img.size)
-        new_size = tuple(int(dim * ratio) for dim in img.size)
-        img = img.resize(new_size, Image.Resampling.LANCZOS)
-
-    # Convert to RGB if needed
-    if img.mode not in ("RGB", "L"):
-        img = img.convert("RGB")
-
-    # Save to bytes
     import io
 
-    buffer = io.BytesIO()
-    img.save(buffer, format="PNG")
-    buffer.seek(0)
+    with Image.open(image_path) as img:
+        if max(img.size) > max_size:
+            ratio = max_size / max(img.size)
+            new_size = tuple(int(dim * ratio) for dim in img.size)
+            img = img.resize(new_size, Image.Resampling.LANCZOS)
 
-    return base64.b64encode(buffer.read()).decode("utf-8")
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        buffer.seek(0)
+        return base64.b64encode(buffer.read()).decode("utf-8")
 
 
 class DescribeImageTool(Tool):
@@ -99,10 +94,10 @@ class DescribeImageTool(Tool):
 
         # Get image metadata
         try:
-            img = Image.open(path)
-            width, height = img.size
-            mode = img.mode
-            format_name = img.format
+            with Image.open(path) as img:
+                width, height = img.size
+                mode = img.mode
+                format_name = img.format
         except Exception as e:
             return ToolResult(success=False, message=f"Failed to open image: {str(e)}")
 
@@ -126,28 +121,65 @@ Image details: {width}x{height}px, {mode} mode, {format_name} format.
 
 Provide your description:"""
 
-        # Note: Most local LLMs don't support vision yet, so we'll use text-only description
-        # For now, provide a structured response based on what we can detect
-        # In the future, this could be enhanced with vision-capable models
+        # Try multimodal vision LLM first (uses vision_model profile if configured, else default model)
+        try:
+            b64_img = image_to_base64(path, max_size=1024)
+            vision_model = getattr(self.llm_client, "vision_model", None) or None
+            messages = [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
+                    ],
+                }
+            ]
+            llm_res = await self.llm_client.chat(
+                messages=messages,
+                temperature=0.2,
+                model_override=vision_model,
+            )
+            if not llm_res.get("error") and (llm_res.get("content") or "").strip():
+                return ToolResult(
+                    success=True,
+                    data={
+                        "path": path,
+                        "name": os.path.basename(path),
+                        "description": llm_res["content"].strip(),
+                        "width": width,
+                        "height": height,
+                        "format": format_name,
+                        "mode": mode,
+                        "detail_level": detail_level,
+                        "vision_used": True,
+                        "model": vision_model or self.llm_client.model,
+                    },
+                    message=f"Described image via vision model: {os.path.basename(path)}",
+                    files_affected=[path],
+                )
+            vision_fallback_reason = llm_res.get("error") or "Empty vision response"
+        except Exception as ve:
+            vision_fallback_reason = str(ve)
 
         try:
-            # Fallback: Use basic image analysis
+            # Fallback: metadata + OCR when vision LLM is offline or does not support image_url
             description = f"Image file: {os.path.basename(path)}\n"
             description += f"Dimensions: {width}x{height} pixels\n"
             description += f"Format: {format_name}\n"
             description += f"Color mode: {mode}\n"
 
-            # Try to extract text with OCR if available
             if HAS_TESSERACT:
                 try:
-                    text = pytesseract.image_to_string(img)
+                    import asyncio as _asyncio
+                    def _ocr():
+                        with Image.open(path) as im:
+                            return pytesseract.image_to_string(im)
+                    text = await _asyncio.to_thread(_ocr)
                     if text.strip():
                         description += f"\nText detected in image:\n{text.strip()}"
-                except:
+                except Exception:
                     pass
 
-            # Since most local LLMs don't support vision, return structured info
-            # This tool is a placeholder for future vision model integration
             return ToolResult(
                 success=True,
                 data={
@@ -159,9 +191,10 @@ Provide your description:"""
                     "format": format_name,
                     "mode": mode,
                     "detail_level": detail_level,
-                    "note": "Full AI vision description requires a vision-capable LLM (e.g., LLaVA, GPT-4V). Currently providing image metadata and OCR.",
+                    "vision_used": False,
+                    "fallback_reason": vision_fallback_reason,
                 },
-                message=f"Analyzed image: {os.path.basename(path)}",
+                message=f"Analyzed image (metadata/OCR fallback): {os.path.basename(path)}",
                 files_affected=[path],
             )
 
@@ -206,35 +239,48 @@ class OCRImageTool(Tool):
             )
 
         try:
-            import pytesseract
+            def _ocr_sync():
+                import pytesseract
 
-            img = Image.open(path)
+                img = Image.open(path)
 
-            # Preprocessing
-            if preprocessing == "enhance":
-                # Enhance contrast and sharpness
-                from PIL import ImageEnhance
+                if preprocessing == "enhance":
+                    from PIL import ImageEnhance
+                    img = ImageEnhance.Contrast(img).enhance(2.0)
+                    img = ImageEnhance.Sharpness(img).enhance(1.5)
+                elif preprocessing == "denoise":
+                    from PIL import ImageFilter
+                    img = img.convert("L").filter(ImageFilter.MedianFilter(size=3))
 
-                enhancer = ImageEnhance.Contrast(img)
-                img = enhancer.enhance(2.0)
-                enhancer = ImageEnhance.Sharpness(img)
-                img = enhancer.enhance(1.5)
-            elif preprocessing == "denoise":
-                # Convert to grayscale and apply threshold
-                img = img.convert("L")
-                from PIL import ImageFilter
+                # Single-pass OCR using image_to_data (reconstructs text + confidence)
+                data = pytesseract.image_to_data(
+                    img, lang=language, output_type=pytesseract.Output.DICT
+                )
+                words = []
+                confidences = []
+                last_line = None
+                for i, w in enumerate(data.get("text", [])):
+                    conf = data["conf"][i] if i < len(data.get("conf", [])) else -1
+                    try:
+                        c_val = float(conf)
+                    except (TypeError, ValueError):
+                        c_val = -1.0
+                    if c_val >= 0:
+                        confidences.append(c_val)
+                    w_str = (w or "").strip()
+                    if w_str:
+                        line_key = (data.get("block_num", [0])[i], data.get("par_num", [0])[i], data.get("line_num", [0])[i])
+                        if last_line is not None and line_key != last_line:
+                            words.append("\n" + w_str)
+                        else:
+                            words.append(w_str)
+                        last_line = line_key
+                text = " ".join(words).replace(" \n", "\n").strip()
+                avg_conf = sum(confidences) / len(confidences) if confidences else 0.0
+                return text, avg_conf
 
-                img = img.filter(ImageFilter.MedianFilter(size=3))
-
-            # Perform OCR
-            text = pytesseract.image_to_string(img, lang=language)
-
-            # Get confidence data
-            data = pytesseract.image_to_data(
-                img, lang=language, output_type=pytesseract.Output.DICT
-            )
-            confidences = [c for c in data["conf"] if c != -1]
-            avg_confidence = sum(confidences) / len(confidences) if confidences else 0
+            import asyncio as _asyncio
+            text, avg_confidence = await _asyncio.to_thread(_ocr_sync)
 
             return ToolResult(
                 success=True,
@@ -254,62 +300,6 @@ class OCRImageTool(Tool):
 
         except Exception as e:
             return ToolResult(success=False, message=f"OCR failed: {str(e)}")
-
-
-class DetectObjectsTool(Tool):
-    name = "detect_objects"
-    description = (
-        "Detect and identify objects in an image. "
-        "Note: Requires a vision-capable LLM or object detection model."
-    )
-    parameters_schema = {
-        "path": "Absolute path to the image file",
-        "confidence_threshold": "(optional) Minimum confidence (0.0-1.0) for detection. Default 0.5.",
-    }
-
-    def __init__(self):
-        super().__init__()
-        self.llm_client = None
-
-    async def execute(self, args: Dict) -> ToolResult:
-        if not HAS_PIL:
-            return ToolResult(success=False, message="PIL/Pillow not installed")
-
-        path = os.path.expanduser(args.get("path", ""))
-        confidence_threshold = float(args.get("confidence_threshold", 0.5))
-
-        if not os.path.exists(path):
-            return ToolResult(success=False, message=f"File does not exist: {path}")
-
-        ext = os.path.splitext(path)[1].lower()
-        if ext not in IMAGE_EXTENSIONS:
-            return ToolResult(
-                success=False, message=f"Not a supported image format: {ext}"
-            )
-
-        try:
-            img = Image.open(path)
-            width, height = img.size
-
-            # Placeholder: Real object detection requires specialized models (YOLO, Faster R-CNN, etc.)
-            # or vision-capable LLMs like LLaVA
-            return ToolResult(
-                success=True,
-                data={
-                    "path": path,
-                    "name": os.path.basename(path),
-                    "objects": [],
-                    "note": "Object detection requires a vision model (YOLO, Faster R-CNN, LLaVA, etc.). This is a placeholder for future integration.",
-                    "image_size": {"width": width, "height": height},
-                },
-                message=f"Object detection not yet implemented (requires vision model)",
-                files_affected=[path],
-            )
-
-        except Exception as e:
-            return ToolResult(
-                success=False, message=f"Object detection failed: {str(e)}"
-            )
 
 
 class FindSimilarImagesTool(Tool):
@@ -624,7 +614,6 @@ Respond in JSON format:
 ALL_IMAGE_UNDERSTANDING_TOOLS = [
     DescribeImageTool(),
     OCRImageTool(),
-    DetectObjectsTool(),
     FindSimilarImagesTool(),
     SearchImagesByDescriptionTool(),
 ]

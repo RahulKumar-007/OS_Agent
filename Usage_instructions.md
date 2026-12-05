@@ -5,18 +5,19 @@
 chmod +x setup.sh && ./setup.sh
 ```
 
-## 2. Start Backend
+## 2. Launch AEGIS Desktop App (Recommended)
+```bash
+./launch.sh
+# or: python3 desktop_app.py
+```
+This automatically starts the FastAPI backend and opens AEGIS as a native desktop application window (no browser needed).
+
+## 3. Manual Backend / Headless Mode (Optional)
 ```bash
 source backend/venv/bin/activate
 cd backend && python main.py
 ```
-Backend runs at `http://localhost:8000`
-
-## 3. Start Frontend
-```bash
-python3 -m http.server 3000 --directory frontend
-```
-Open `http://localhost:3000` in your web browser and pick a **startup mode** (🎙️ Hands-Free Voice or 💻 Manual Console).
+The FastAPI server also serves the UI directly at `http://127.0.0.1:8000`.
 
 ## 4. Start Your LLM
 - **LM Studio**: Load a model → Start server (default port 1234)

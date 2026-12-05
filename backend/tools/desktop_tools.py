@@ -243,7 +243,7 @@ class DesktopNotificationTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
-        title   = args.get("title", "JARVIS Notification")
+        title   = args.get("title", "AEGIS Notification")
         body    = args.get("body", "")
         urgency = args.get("urgency", "normal")
         icon    = args.get("icon", "dialog-information")
@@ -373,11 +373,26 @@ class WindowActionTool(Tool):
 
     @staticmethod
     def _action(action: str, title: str, window_id: str) -> tuple[bool, str]:
+        if action == "minimize":
+            if shutil.which("xdotool"):
+                if window_id:
+                    wid = str(int(window_id, 16)) if str(window_id).startswith("0x") else str(window_id)
+                    r = subprocess.run(["xdotool", "windowminimize", wid], capture_output=True, timeout=5)
+                else:
+                    r = subprocess.run(["xdotool", "search", "--name", title, "windowminimize"], capture_output=True, timeout=5)
+                return (r.returncode == 0), (r.stderr.decode(errors="replace") or "minimize applied")
+            if shutil.which("wmctrl"):
+                if window_id:
+                    r = subprocess.run(["wmctrl", "-ir", window_id, "-b", "add,hidden"], capture_output=True, timeout=5)
+                else:
+                    r = subprocess.run(["wmctrl", "-r", title, "-b", "add,hidden"], capture_output=True, timeout=5)
+                return (r.returncode == 0), (r.stderr.decode(errors="replace") or "minimize applied")
+            return False, "xdotool or wmctrl is required to minimize windows."
+
         if not shutil.which("wmctrl"):
             return False, "wmctrl is required for window actions. Install it with: sudo apt install wmctrl"
 
         _map = {
-            "minimize": "remove,shaded",
             "maximize": "add,maximized_vert,maximized_horz",
             "restore":  "remove,maximized_vert,maximized_horz",
         }

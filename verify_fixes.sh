@@ -6,10 +6,10 @@ echo ""
 
 # Check 1: Backend reload configuration
 echo "✓ Check 1: Backend reload configuration"
-if grep -q "reload_dirs=" backend/main.py; then
-    echo "  ✅ reload_dirs is configured (only watches code directories)"
+if grep -q "reload_includes=" backend/main.py; then
+    echo "  ✅ reload_includes is configured (only watches *.py)"
 else
-    echo "  ❌ reload_dirs not found"
+    echo "  ❌ reload_includes not found"
 fi
 echo ""
 

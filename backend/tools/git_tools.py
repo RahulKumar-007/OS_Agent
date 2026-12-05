@@ -3,6 +3,7 @@ Git Integration Tools.
 Version control operations: status, commit, diff, branch, push, pull.
 """
 
+import asyncio
 import os
 import subprocess
 from typing import Dict, List
@@ -23,6 +24,10 @@ def _run_git(args: List[str], cwd: str) -> tuple:
         return "", str(e), 1
 
 
+async def _run_git_async(args: List[str], cwd: str) -> tuple:
+    return await asyncio.to_thread(_run_git, args, cwd)
+
+
 class GitStatusTool(Tool):
     name = "git_status"
     description = "Show git working tree status (modified, staged, untracked files)"
@@ -33,7 +38,7 @@ class GitStatusTool(Tool):
     async def execute(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", "."))
 
-        stdout, stderr, code = _run_git(["status", "--porcelain"], path)
+        stdout, stderr, code = await _run_git_async(["status", "--porcelain"], path)
 
         if code != 0:
             return ToolResult(success=False, message=f"Git error: {stderr}")
@@ -88,7 +93,7 @@ class GitAddTool(Tool):
 
         file_list = [f.strip() for f in files.split(",")] if files != "." else ["."]
 
-        stdout, stderr, code = _run_git(["add"] + file_list, repo_path)
+        stdout, stderr, code = await _run_git_async(["add"] + file_list, repo_path)
 
         if code != 0:
             return ToolResult(success=False, message=f"Git add failed: {stderr}")
@@ -119,9 +124,9 @@ class GitCommitTool(Tool):
 
         # Optionally add all
         if add_all:
-            _run_git(["add", "-A"], repo_path)
+            await _run_git_async(["add", "-A"], repo_path)
 
-        stdout, stderr, code = _run_git(["commit", "-m", message], repo_path)
+        stdout, stderr, code = await _run_git_async(["commit", "-m", message], repo_path)
 
         if code != 0:
             return ToolResult(success=False, message=f"Commit failed: {stderr}")
@@ -162,7 +167,7 @@ class GitDiffTool(Tool):
         if file:
             cmd.append(file)
 
-        stdout, stderr, code = _run_git(cmd, repo_path)
+        stdout, stderr, code = await _run_git_async(cmd, repo_path)
 
         if code != 0:
             return ToolResult(success=False, message=f"Diff failed: {stderr}")
@@ -195,7 +200,7 @@ class GitLogTool(Tool):
         if oneline:
             cmd.append("--oneline")
 
-        stdout, stderr, code = _run_git(cmd, repo_path)
+        stdout, stderr, code = await _run_git_async(cmd, repo_path)
 
         if code != 0:
             return ToolResult(success=False, message=f"Log failed: {stderr}")
@@ -227,7 +232,7 @@ class GitBranchTool(Tool):
         branch_name = args.get("branch_name", "")
 
         if action == "list":
-            stdout, stderr, code = _run_git(["branch", "-a"], repo_path)
+            stdout, stderr, code = await _run_git_async(["branch", "-a"], repo_path)
             if code != 0:
                 return ToolResult(
                     success=False, message=f"Branch list failed: {stderr}"
@@ -252,7 +257,7 @@ class GitBranchTool(Tool):
             if not branch_name:
                 return ToolResult(success=False, message="Branch name required")
 
-            stdout, stderr, code = _run_git(["branch", branch_name], repo_path)
+            stdout, stderr, code = await _run_git_async(["branch", branch_name], repo_path)
             if code != 0:
                 return ToolResult(success=False, message=f"Create failed: {stderr}")
 
@@ -266,7 +271,7 @@ class GitBranchTool(Tool):
             if not branch_name:
                 return ToolResult(success=False, message="Branch name required")
 
-            stdout, stderr, code = _run_git(["branch", "-d", branch_name], repo_path)
+            stdout, stderr, code = await _run_git_async(["branch", "-d", branch_name], repo_path)
             if code != 0:
                 return ToolResult(success=False, message=f"Delete failed: {stderr}")
 
@@ -301,7 +306,7 @@ class GitCheckoutTool(Tool):
             cmd.append("-b")
         cmd.append(branch)
 
-        stdout, stderr, code = _run_git(cmd, repo_path)
+        stdout, stderr, code = await _run_git_async(cmd, repo_path)
 
         if code != 0:
             return ToolResult(success=False, message=f"Checkout failed: {stderr}")
@@ -332,7 +337,7 @@ class GitPushTool(Tool):
         if branch:
             cmd.append(branch)
 
-        stdout, stderr, code = _run_git(cmd, repo_path)
+        stdout, stderr, code = await _run_git_async(cmd, repo_path)
 
         # Git push often writes to stderr even on success
         if code != 0 and "error" in stderr.lower():
@@ -363,7 +368,7 @@ class GitPullTool(Tool):
         if branch:
             cmd.append(branch)
 
-        stdout, stderr, code = _run_git(cmd, repo_path)
+        stdout, stderr, code = await _run_git_async(cmd, repo_path)
 
         if code != 0:
             return ToolResult(success=False, message=f"Pull failed: {stderr}")

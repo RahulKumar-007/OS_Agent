@@ -3,6 +3,7 @@ Extended file operations tools.
 Handles: create_file, compress, extract, trash, restore, batch_rename, batch_move,
          organize_by_extension, organize_by_date
 """
+import asyncio
 import os
 import shutil
 import subprocess
@@ -13,17 +14,8 @@ import fnmatch
 from datetime import datetime
 from typing import Dict
 from tools.base import Tool, ToolResult
+from tools.common import format_size as _format_size
 from cache.cache import metadata_cache, search_cache
-
-
-def _format_size(size_bytes: int) -> str:
-    if size_bytes == 0:
-        return "0 B"
-    for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if size_bytes < 1024:
-            return f"{size_bytes:.1f} {unit}" if unit != "B" else f"{size_bytes} B"
-        size_bytes /= 1024
-    return f"{size_bytes:.1f} PB"
 
 
 # ═══════════════════════════════════════════════════
@@ -36,19 +28,23 @@ class CreateFileTool(Tool):
     parameters_schema = {
         "path": "Absolute path for the new file",
         "content": "(optional) Text content to write. Default empty.",
+        "overwrite": "(optional) Overwrite if file already exists. Default false.",
     }
 
     async def execute(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         content = args.get("content", "")
+        overwrite = bool(args.get("overwrite", False))
 
         if not path:
             return ToolResult(success=False, message="path is required")
-        if os.path.exists(path):
+        if os.path.exists(path) and not overwrite:
             return ToolResult(success=False, message=f"File already exists: {path}")
 
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
             with open(path, "w") as f:
                 f.write(content)
             await metadata_cache.invalidate_path(path)
@@ -60,6 +56,73 @@ class CreateFileTool(Tool):
             )
         except Exception as e:
             return ToolResult(success=False, message=f"Create file failed: {e}")
+
+
+class PatchFileTool(Tool):
+    name = "patch_file"
+    description = "Safely edit an existing text file via exact search-and-replace and return a unified diff."
+    parameters_schema = {
+        "path": "Absolute path to the file to edit",
+        "old_text": "Exact text block to find and replace",
+        "new_text": "Replacement text block",
+        "replace_all": "(optional) Replace all occurrences instead of requiring a unique match. Default false.",
+    }
+
+    @staticmethod
+    def _patch_sync(path: str, old_text: str, new_text: str, replace_all: bool) -> dict:
+        import difflib
+
+        with open(path, "r", encoding="utf-8") as f:
+            original = f.read()
+
+        count = original.count(old_text)
+        if count == 0:
+            raise ValueError("old_text was not found in target file")
+        if count > 1 and not replace_all:
+            raise ValueError(f"old_text matched {count} locations; pass replace_all=true or include more surrounding context")
+
+        updated = original.replace(old_text, new_text) if replace_all else original.replace(old_text, new_text, 1)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(updated)
+
+        diff_lines = list(
+            difflib.unified_diff(
+                original.splitlines(keepends=True),
+                updated.splitlines(keepends=True),
+                fromfile=f"a/{os.path.basename(path)}",
+                tofile=f"b/{os.path.basename(path)}",
+                n=3,
+            )
+        )
+        return {
+            "path": path,
+            "replacements": count if replace_all else 1,
+            "diff": "".join(diff_lines),
+        }
+
+    async def execute(self, args: Dict) -> ToolResult:
+        path = os.path.expanduser(args.get("path", ""))
+        old_text = args.get("old_text", "")
+        new_text = args.get("new_text", "")
+        replace_all = bool(args.get("replace_all", False))
+
+        if not path or not os.path.isfile(path):
+            return ToolResult(success=False, message=f"File does not exist: {path}")
+        if not old_text:
+            return ToolResult(success=False, message="old_text is required")
+
+        try:
+            res = await asyncio.to_thread(self._patch_sync, path, old_text, new_text, replace_all)
+            await metadata_cache.invalidate_path(path)
+            await search_cache.clear()
+            return ToolResult(
+                success=True,
+                data=res,
+                message=f"Patched {os.path.basename(path)} ({res['replacements']} replacement(s))",
+                files_affected=[path],
+            )
+        except Exception as e:
+            return ToolResult(success=False, message=f"Patch failed: {e}")
 
 
 class CompressFilesTool(Tool):
@@ -163,16 +226,55 @@ class ExtractArchiveTool(Tool):
 
         try:
             os.makedirs(output_dir, exist_ok=True)
+            dest_real = os.path.realpath(output_dir)
             total_files = 0
+
+            def _is_safe_member(member_name: str) -> bool:
+                if not member_name or os.path.isabs(member_name):
+                    return False
+                target_real = os.path.realpath(os.path.join(dest_real, member_name))
+                return target_real == dest_real or target_real.startswith(dest_real + os.sep)
 
             if path.endswith(".zip"):
                 with zipfile.ZipFile(path, "r") as zf:
-                    zf.extractall(output_dir)
+                    for info in zf.infolist():
+                        if not _is_safe_member(info.filename):
+                            return ToolResult(
+                                success=False,
+                                message=f"Security error: unsafe archive member path '{info.filename}' (Zip-Slip blocked)",
+                            )
+                        # Block symlinks in zip permissions (Unix external_attr >> 16 == S_IFLNK 0o120000)
+                        unix_mode = (info.external_attr >> 16) & 0o170000
+                        if unix_mode == 0o120000:
+                            return ToolResult(
+                                success=False,
+                                message=f"Security error: symlink member '{info.filename}' blocked in zip archive",
+                            )
+                    zf.extractall(dest_real)
                     total_files = len(zf.namelist())
             elif any(path.endswith(ext) for ext in (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")):
                 with tarfile.open(path, "r:*") as tf:
-                    tf.extractall(output_dir)
-                    total_files = len(tf.getnames())
+                    members = tf.getmembers()
+                    for m in members:
+                        if not _is_safe_member(m.name):
+                            return ToolResult(
+                                success=False,
+                                message=f"Security error: unsafe archive member path '{m.name}' (Tar-Slip blocked)",
+                            )
+                        if m.issym() or m.islnk():
+                            link_target = os.path.realpath(
+                                os.path.join(os.path.dirname(os.path.join(dest_real, m.name)), m.linkname)
+                            )
+                            if not (link_target == dest_real or link_target.startswith(dest_real + os.sep)):
+                                return ToolResult(
+                                    success=False,
+                                    message=f"Security error: unsafe archive symlink '{m.name}' -> '{m.linkname}' blocked",
+                                )
+                    try:
+                        tf.extractall(dest_real, filter="data")
+                    except TypeError:
+                        tf.extractall(dest_real)
+                    total_files = len(members)
             else:
                 return ToolResult(success=False, message=f"Unsupported archive format: {path}")
 
@@ -201,7 +303,8 @@ class TrashFileTool(Tool):
 
         try:
             # Use gio trash on Linux (standard freedesktop trash)
-            result = subprocess.run(
+            result = await asyncio.to_thread(
+                subprocess.run,
                 ["gio", "trash", path],
                 capture_output=True, text=True, timeout=10,
             )
@@ -677,6 +780,9 @@ class DeleteDuplicatesTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         import hashlib
         from collections import defaultdict
 
@@ -887,11 +993,17 @@ class OrganizeByAITool(Tool):
         # Move files
         moved = 0
         errors = []
+        base_real = os.path.realpath(path)
         for item in organized:
             try:
-                dest_dir = os.path.join(path, item["category"])
+                safe_cat = re.sub(r'[\\/:*?"<>|]+', "_", str(item["category"])).strip(". ")
+                if not safe_cat or safe_cat in (".", ".."):
+                    safe_cat = "Other"
+                dest_dir = os.path.join(path, safe_cat)
+                if not os.path.realpath(dest_dir).startswith(base_real + os.sep):
+                    raise ValueError(f"Unsafe category path: {item['category']}")
                 os.makedirs(dest_dir, exist_ok=True)
-                dest = os.path.join(dest_dir, item["name"])
+                dest = os.path.join(dest_dir, os.path.basename(item["name"]))
                 if os.path.exists(dest):
                     base, ext = os.path.splitext(dest)
                     counter = 1
@@ -1043,6 +1155,7 @@ Example: {{"photo.jpg": "Images", "report.pdf": "Documents"}}
 # Register all fileops tools
 ALL_FILEOPS_TOOLS = [
     CreateFileTool(),
+    PatchFileTool(),
     CompressFilesTool(),
     ExtractArchiveTool(),
     TrashFileTool(),

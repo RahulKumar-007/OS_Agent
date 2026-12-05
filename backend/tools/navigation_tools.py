@@ -9,6 +9,7 @@ import grp
 from datetime import datetime
 from typing import Dict
 from tools.base import Tool, ToolResult
+from tools.common import format_size as _format_size
 
 
 def _get_entry_info(full_path: str, name: str) -> dict:
@@ -57,17 +58,6 @@ def _get_entry_info(full_path: str, name: str) -> dict:
             "size": 0,
             "error": str(e),
         }
-
-
-def _format_size(size_bytes: int) -> str:
-    """Human-readable file size."""
-    if size_bytes == 0:
-        return "0 B"
-    for unit in ["B", "KB", "MB", "GB", "TB"]:
-        if size_bytes < 1024:
-            return f"{size_bytes:.1f} {unit}" if unit != "B" else f"{size_bytes} B"
-        size_bytes /= 1024
-    return f"{size_bytes:.1f} PB"
 
 
 class BrowseDirectoryTool(Tool):

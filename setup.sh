@@ -53,7 +53,7 @@ echo -e "${GREEN}✅ Python dependencies installed${NC}"
 
 echo -e "${CYAN}📂 Creating data directories...${NC}"
 mkdir -p backend/data
-mkdir -p ~/.jarvis/knowledge_base
+mkdir -p backend/data/knowledge_base
 echo -e "${GREEN}✅ Directories ready${NC}"
 
 # ─── Optional System Dependencies ─────────────────────────────────────────

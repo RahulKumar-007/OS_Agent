@@ -3,10 +3,13 @@ Security Tools.
 File permission management, encryption, secure deletion, sensitive data detection.
 """
 
+import asyncio
+import base64
 import os
 import re
 import secrets
 import stat
+import struct
 from datetime import datetime
 from typing import Dict, List
 
@@ -18,11 +21,15 @@ try:
     from cryptography.fernet import Fernet
     from cryptography.hazmat.backends import default_backend
     from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
     HAS_CRYPTOGRAPHY = True
 except ImportError:
     pass
+
+_AEGIS_ENC_MAGIC = b"AEGIS256"
+_ENC_CHUNK_SIZE = 1024 * 1024  # 1 MiB streaming chunks
 
 
 class ViewPermissionsTool(Tool):
@@ -312,13 +319,47 @@ class DetectSensitiveFilesTool(Tool):
 
 class EncryptFileTool(Tool):
     name = "encrypt_file"
-    description = "Encrypt file using AES-256 with password. Creates .encrypted copy"
+    description = "Encrypt file using streaming AES-256-GCM with password. Creates .encrypted copy"
     parameters_schema = {
         "path": "File to encrypt",
         "password": "Encryption password",
         "output_path": "(optional) Output path. Default: adds .encrypted",
         "delete_original": "(optional) Delete original after encryption. Default false.",
     }
+
+    @staticmethod
+    def _encrypt_sync(path: str, password: str, output_path: str, delete_original: bool) -> None:
+        salt = secrets.token_bytes(16)
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=salt,
+            iterations=200000,
+            backend=default_backend(),
+        )
+        key = kdf.derive(password.encode("utf-8"))
+        aesgcm = AESGCM(key)
+
+        with open(path, "rb") as fin, open(output_path, "wb") as fout:
+            fout.write(_AEGIS_ENC_MAGIC)
+            fout.write(salt)
+            chunk_idx = 0
+            while True:
+                chunk = fin.read(_ENC_CHUNK_SIZE)
+                if not chunk and chunk_idx > 0:
+                    break
+                nonce = secrets.token_bytes(12)
+                aad = struct.pack(">Q", chunk_idx)
+                ct = aesgcm.encrypt(nonce, chunk, aad)
+                fout.write(struct.pack(">I", len(ct)))
+                fout.write(nonce)
+                fout.write(ct)
+                chunk_idx += 1
+                if not chunk:
+                    break
+
+        if delete_original:
+            os.remove(path)
 
     async def execute(self, args: Dict) -> ToolResult:
         if not HAS_CRYPTOGRAPHY:
@@ -328,44 +369,22 @@ class EncryptFileTool(Tool):
 
         path = os.path.expanduser(args.get("path", ""))
         password = args.get("password", "")
-        output_path = args.get("output_path", path + ".encrypted")
-        delete_original = args.get("delete_original", False)
+        output_path = os.path.expanduser(args.get("output_path") or (path + ".encrypted"))
+        delete_original = bool(args.get("delete_original", False))
 
         if not os.path.exists(path) or os.path.isdir(path) or not password:
             return ToolResult(success=False, message="Invalid file or missing password")
 
         try:
-            salt = secrets.token_bytes(16)
-            kdf = PBKDF2(
-                algorithm=hashes.SHA256(),
-                length=32,
-                salt=salt,
-                iterations=100000,
-                backend=default_backend(),
-            )
-            key = kdf.derive(password.encode())
-
-            import base64
-
-            cipher = Fernet(base64.urlsafe_b64encode(key))
-
-            with open(path, "rb") as f:
-                plaintext = f.read()
-            encrypted = cipher.encrypt(plaintext)
-
-            with open(output_path, "wb") as f:
-                f.write(salt + encrypted)
-
-            if delete_original:
-                os.remove(path)
-
+            await asyncio.to_thread(self._encrypt_sync, path, password, output_path, delete_original)
             return ToolResult(
                 success=True,
                 data={
                     "encrypted_file": output_path,
                     "original_deleted": delete_original,
+                    "cipher": "AES-256-GCM",
                 },
-                message=f"File encrypted to {os.path.basename(output_path)}",
+                message=f"File encrypted (AES-256-GCM) to {os.path.basename(output_path)}",
                 files_affected=[path, output_path],
             )
         except Exception as e:
@@ -382,6 +401,61 @@ class DecryptFileTool(Tool):
         "delete_encrypted": "(optional) Delete encrypted file. Default false.",
     }
 
+    @staticmethod
+    def _decrypt_sync(path: str, password: str, output_path: str, delete_encrypted: bool) -> None:
+        with open(path, "rb") as fin:
+            header = fin.read(len(_AEGIS_ENC_MAGIC))
+            if header == _AEGIS_ENC_MAGIC:
+                salt = fin.read(16)
+                if len(salt) != 16:
+                    raise ValueError("Corrupted encrypted header")
+                kdf = PBKDF2HMAC(
+                    algorithm=hashes.SHA256(),
+                    length=32,
+                    salt=salt,
+                    iterations=200000,
+                    backend=default_backend(),
+                )
+                key = kdf.derive(password.encode("utf-8"))
+                aesgcm = AESGCM(key)
+                with open(output_path, "wb") as fout:
+                    chunk_idx = 0
+                    while True:
+                        len_bytes = fin.read(4)
+                        if not len_bytes:
+                            break
+                        if len(len_bytes) != 4:
+                            raise ValueError("Truncated encrypted chunk")
+                        ct_len = struct.unpack(">I", len_bytes)[0]
+                        nonce = fin.read(12)
+                        ct = fin.read(ct_len)
+                        if len(nonce) != 12 or len(ct) != ct_len:
+                            raise ValueError("Truncated encrypted payload")
+                        aad = struct.pack(">Q", chunk_idx)
+                        pt = aesgcm.decrypt(nonce, ct, aad)
+                        fout.write(pt)
+                        chunk_idx += 1
+            else:
+                # Legacy Fernet fallback
+                fin.seek(0)
+                salt = fin.read(16)
+                encrypted = fin.read()
+                kdf = PBKDF2HMAC(
+                    algorithm=hashes.SHA256(),
+                    length=32,
+                    salt=salt,
+                    iterations=100000,
+                    backend=default_backend(),
+                )
+                key = kdf.derive(password.encode("utf-8"))
+                cipher = Fernet(base64.urlsafe_b64encode(key))
+                plaintext = cipher.decrypt(encrypted)
+                with open(output_path, "wb") as fout:
+                    fout.write(plaintext)
+
+        if delete_encrypted:
+            os.remove(path)
+
     async def execute(self, args: Dict) -> ToolResult:
         if not HAS_CRYPTOGRAPHY:
             return ToolResult(
@@ -390,42 +464,21 @@ class DecryptFileTool(Tool):
 
         path = os.path.expanduser(args.get("path", ""))
         password = args.get("password", "")
-        output_path = args.get(
-            "output_path",
-            path.replace(".encrypted", "")
-            if ".encrypted" in path
-            else path + ".decrypted",
+        output_path = os.path.expanduser(
+            args.get(
+                "output_path",
+                path.replace(".encrypted", "")
+                if ".encrypted" in path
+                else path + ".decrypted",
+            )
         )
-        delete_encrypted = args.get("delete_encrypted", False)
+        delete_encrypted = bool(args.get("delete_encrypted", False))
 
         if not os.path.exists(path) or not password:
             return ToolResult(success=False, message="Invalid file or missing password")
 
         try:
-            with open(path, "rb") as f:
-                salt = f.read(16)
-                encrypted = f.read()
-
-            kdf = PBKDF2(
-                algorithm=hashes.SHA256(),
-                length=32,
-                salt=salt,
-                iterations=100000,
-                backend=default_backend(),
-            )
-            key = kdf.derive(password.encode())
-
-            import base64
-
-            cipher = Fernet(base64.urlsafe_b64encode(key))
-            plaintext = cipher.decrypt(encrypted)
-
-            with open(output_path, "wb") as f:
-                f.write(plaintext)
-
-            if delete_encrypted:
-                os.remove(path)
-
+            await asyncio.to_thread(self._decrypt_sync, path, password, output_path, delete_encrypted)
             return ToolResult(
                 success=True,
                 data={
@@ -449,6 +502,26 @@ class SecureDeleteTool(Tool):
         "passes": "(optional) Overwrite passes (1-35). Default 3.",
     }
 
+    @staticmethod
+    def _secure_delete_sync(path: str, passes: int) -> int:
+        file_size = os.path.getsize(path)
+        with open(path, "r+b") as f:
+            for i in range(passes):
+                pattern = (
+                    b"\x00" * 4096
+                    if i % 3 == 0
+                    else (b"\xff" * 4096 if i % 3 == 1 else secrets.token_bytes(4096))
+                )
+                f.seek(0)
+                remaining = file_size
+                while remaining > 0:
+                    f.write(pattern[: min(4096, remaining)])
+                    remaining -= 4096
+                f.flush()
+                os.fsync(f.fileno())
+        os.remove(path)
+        return file_size
+
     async def execute(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         passes = int(args.get("passes", 3))
@@ -459,27 +532,7 @@ class SecureDeleteTool(Tool):
             return ToolResult(success=False, message="Passes must be 1-35")
 
         try:
-            file_size = os.path.getsize(path)
-
-            with open(path, "r+b") as f:
-                for i in range(passes):
-                    pattern = (
-                        b"\x00" * 4096
-                        if i % 3 == 0
-                        else (
-                            b"\xff" * 4096 if i % 3 == 1 else secrets.token_bytes(4096)
-                        )
-                    )
-                    f.seek(0)
-                    remaining = file_size
-                    while remaining > 0:
-                        f.write(pattern[: min(4096, remaining)])
-                        remaining -= 4096
-                    f.flush()
-                    os.fsync(f.fileno())
-
-            os.remove(path)
-
+            file_size = await asyncio.to_thread(self._secure_delete_sync, path, passes)
             return ToolResult(
                 success=True,
                 data={"file": path, "size": file_size, "passes": passes},
@@ -512,23 +565,42 @@ class ViewAuditLogTool(Tool):
 
         try:
             import aiosqlite
+            import database.models as _db_models
 
-            query = "SELECT * FROM tasks WHERE 1=1"
+            query = """
+                SELECT
+                    e.id,
+                    e.task_id,
+                    e.step_index,
+                    e.tool_name,
+                    e.args_json,
+                    e.result_json,
+                    e.status,
+                    e.error,
+                    e.started_at,
+                    e.completed_at,
+                    t.user_input,
+                    t.goal,
+                    t.created_at
+                FROM executions e
+                LEFT JOIN tasks t ON e.task_id = t.id
+                WHERE 1=1
+            """
             params = []
 
             if tool_name:
-                query += " AND tool_name = ?"
+                query += " AND e.tool_name = ?"
                 params.append(tool_name)
             if file_path:
-                query += " AND files_affected LIKE ?"
-                params.append(f"%{file_path}%")
+                query += " AND (e.args_json LIKE ? OR e.result_json LIKE ?)"
+                params.extend([f"%{file_path}%", f"%{file_path}%"])
             if success_only:
-                query += " AND status = 'completed'"
+                query += " AND e.status = 'completed'"
 
-            query += " ORDER BY created_at DESC LIMIT ?"
+            query += " ORDER BY COALESCE(e.started_at, t.created_at) DESC LIMIT ?"
             params.append(limit)
 
-            db_path = os.path.join(os.path.dirname(__file__), "..", "data", "agent.db")
+            db_path = _db_models.DB_PATH
 
             entries = []
             async with aiosqlite.connect(db_path) as db:
@@ -540,7 +612,7 @@ class ViewAuditLogTool(Tool):
 
             tools_used = {}
             for e in entries:
-                tool = e.get("tool_name", "unknown")
+                tool = e.get("tool_name") or "unknown"
                 tools_used[tool] = tools_used.get(tool, 0) + 1
 
             return ToolResult(

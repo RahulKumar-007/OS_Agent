@@ -4,6 +4,7 @@ Handles: list_directory, read_file_metadata, search_files,
          move_file, copy_file, rename_file, delete_file, create_directory
 """
 
+import asyncio
 import glob
 import os
 import shutil
@@ -24,6 +25,9 @@ class ListDirectoryTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         recursive = args.get("recursive", False)
 
@@ -89,6 +93,9 @@ class ReadFileMetadataTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         if not os.path.exists(path):
             return ToolResult(success=False, message=f"Path does not exist: {path}")
@@ -122,6 +129,9 @@ class SearchFilesTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         pattern = args.get("pattern", "*")
 
@@ -151,15 +161,36 @@ class SearchFilesTool(Tool):
                 regex = re.compile(regex_pattern, re.IGNORECASE)
                 
                 matches = []
-                for file_path in base_path.rglob('*'):
-                    if file_path.is_file():
-                        relative = str(file_path.relative_to(base_path))
+                skip_dirs = {"node_modules", "__pycache__", ".git", ".venv", "venv"}
+                include_hidden = bool(args.get("include_hidden", False))
+                for root, dirs, files in os.walk(path):
+                    if not include_hidden:
+                        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in skip_dirs]
+                    else:
+                        dirs[:] = [d for d in dirs if d not in skip_dirs]
+                    for fname in files:
+                        if not include_hidden and fname.startswith("."):
+                            continue
+                        full_path = os.path.join(root, fname)
+                        relative = os.path.relpath(full_path, path)
                         if regex.match(relative):
-                            matches.append(str(file_path))
+                            matches.append(full_path)
             else:
                 # Standard glob for non-letter patterns
                 search_pattern = os.path.join(path, pattern)
-                matches = glob.glob(search_pattern, recursive=True)
+                include_hidden = bool(args.get("include_hidden", False))
+                raw_matches = glob.glob(search_pattern, recursive=True)
+                if include_hidden:
+                    matches = raw_matches
+                else:
+                    matches = [
+                        m for m in raw_matches
+                        if not any(
+                            part.startswith(".")
+                            for part in os.path.relpath(m, path).split(os.sep)
+                            if part not in (".", "..")
+                        )
+                    ]
             
             results = []
             for match in matches:
@@ -259,6 +290,9 @@ class RenameFileTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         new_name = args.get("new_name", "")
 
@@ -290,6 +324,9 @@ class DeleteFileTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
 
         if not os.path.exists(path):
@@ -317,6 +354,9 @@ class CreateDirectoryTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
 
         try:
@@ -426,6 +466,9 @@ class ReadFileContentTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
+        return await asyncio.to_thread(self._execute_sync, args)
+
+    def _execute_sync(self, args: Dict) -> ToolResult:
         path = os.path.expanduser(args.get("path", ""))
         max_lines = int(args.get("max_lines", 200))
         max_size = int(args.get("max_size", 1_048_576))  # 1MB

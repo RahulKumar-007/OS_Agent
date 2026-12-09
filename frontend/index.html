@@ -59,6 +59,11 @@
                 <span id="vtUptime" style="display:none"></span>
             </div>
 
+            <button class="voice-pill" id="companionModeBtn" title="Switch to Floating Companion Mode (Ctrl+Shift+A)">
+                <span class="voice-dot"></span>
+                <span>Companion</span>
+            </button>
+
             <button class="voice-pill" id="jarvisVoiceToggle" title="Toggle Voice Feedback">
                 <span class="voice-dot"></span>
                 <span id="jarvisVoiceLabel">Voice</span>
@@ -804,6 +809,88 @@
                             </div>
                             <div class="tools-toggle-list" id="toolsToggleList"><p class="muted">Loading tools…</p></div>
                         </div>
+
+                        <div class="card" style="grid-column: 1 / -1;">
+                            <div class="card-header">
+                                <h3>Companion Mode &amp; Neural Voice Studio</h3>
+                                <span id="neuralPackBadge" class="tag-pill">Checking voice engine…</span>
+                            </div>
+                            <div class="form-grid-2" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;">
+                                <div class="form-stack">
+                                    <div class="form-group">
+                                        <label for="cmpVoiceProfile">Assistant Voice Profile (Neural TTS)</label>
+                                        <select id="cmpVoiceProfile" class="app-select">
+                                            <option value="jarvis">J.A.R.V.I.S. (British Studio — bm_george)</option>
+                                            <option value="alfred">Alfred (Deep British — bm_lewis)</option>
+                                            <option value="daniel">Daniel (Crisp UK — bm_daniel)</option>
+                                            <option value="atlas">Atlas (US Studio — am_michael)</option>
+                                            <option value="nova">Nova (Warm US — af_heart)</option>
+                                            <option value="aria">Aria (Polished UK — bf_emma)</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="cmpActivationMode">Companion Activation Mode</label>
+                                        <select id="cmpActivationMode" class="app-select">
+                                            <option value="wake_word">Custom Wake Word (Enrolled Voice)</option>
+                                            <option value="ptt">Push-to-Talk Only (Ctrl+Shift+Space)</option>
+                                            <option value="continuous">Continuous Listening</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="cmpDspPreset">Voice Mastering Preset</label>
+                                        <select id="cmpDspPreset" class="app-select">
+                                            <option value="jarvis_studio">J.A.R.V.I.S. Studio (Warmth + Clarity EQ)</option>
+                                            <option value="natural">Natural Human</option>
+                                            <option value="raw">Raw Neural Output</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="cmpSpeechSpeed">Cadence Speed (<span id="cmpSpeedVal">0.98</span>x)</label>
+                                        <input type="range" id="cmpSpeechSpeed" min="0.80" max="1.25" step="0.02" value="0.98" />
+                                    </div>
+                                    <div class="form-actions" style="flex-wrap:wrap;gap:8px;">
+                                        <button class="btn btn-primary" id="saveCompanionVoiceBtn">Save Voice Settings</button>
+                                        <button class="btn btn-secondary" id="auditionVoiceBtn">▶ Audition Voice</button>
+                                        <button class="btn btn-secondary" id="downloadNeuralPackBtn">⬇ Download Kokoro Neural Pack (~120MB)</button>
+                                    </div>
+                                    <p id="neuralPackStatusText" class="muted" style="font-size:12px;"></p>
+                                </div>
+
+                                <div class="form-stack">
+                                    <div class="form-group">
+                                        <label for="wwPhraseInput">Custom Wake Word Phrase</label>
+                                        <input type="text" id="wwPhraseInput" class="app-input" value="hey aegis" placeholder="e.g. hey jarvis, aegis, hey computer" />
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="wwSensitivity">Wake Sensitivity</label>
+                                        <select id="wwSensitivity" class="app-select">
+                                            <option value="strict">Strict (Lowest False Triggers)</option>
+                                            <option value="balanced" selected>Balanced (Recommended)</option>
+                                            <option value="sensitive">Sensitive</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label>Record 4 Voice Samples (1.8s each) to Register Your Voice</label>
+                                        <div class="form-row" style="gap:6px;flex-wrap:wrap;">
+                                            <button class="btn btn-small btn-secondary" onclick="recordWakeSample(0)" id="wwRecBtn0">🎙 Sample 1</button>
+                                            <button class="btn btn-small btn-secondary" onclick="recordWakeSample(1)" id="wwRecBtn1">🎙 Sample 2</button>
+                                            <button class="btn btn-small btn-secondary" onclick="recordWakeSample(2)" id="wwRecBtn2">🎙 Sample 3</button>
+                                            <button class="btn btn-small btn-secondary" onclick="recordWakeSample(3)" id="wwRecBtn3">🎙 Sample 4</button>
+                                            <button class="btn btn-small btn-secondary" onclick="recordWakeNoise()" id="wwNoiseBtn" title="Optional 2s room silence calibration">🔇 Room Noise</button>
+                                        </div>
+                                        <div style="height:6px;background:rgba(255,255,255,0.08);border-radius:99px;margin-top:8px;overflow:hidden;">
+                                            <div id="wwMeterFill" style="height:100%;width:0%;background:#22d3ee;transition:width 0.06s linear;"></div>
+                                        </div>
+                                    </div>
+                                    <div class="form-actions" style="flex-wrap:wrap;gap:8px;">
+                                        <button class="btn btn-primary" id="enrollWakeWordBtn">Enroll &amp; Save Wake Word</button>
+                                        <button class="btn btn-secondary" id="testWakeWordBtn">🎧 Test Wake Word</button>
+                                        <button class="btn btn-danger btn-small" id="clearWakeWordBtn">Reset</button>
+                                    </div>
+                                    <p id="wwStatusText" class="muted" style="font-size:12px;">Not enrolled yet.</p>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1218,6 +1305,7 @@
 
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/xterm-addon-fit.js"></script>
+<script src="/shared-client.js?v=20261206"></script>
 <script src="/alpine-components.js"></script>
 <script src="/app.js"></script>
 </body>

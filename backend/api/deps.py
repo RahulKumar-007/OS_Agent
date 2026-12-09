@@ -27,6 +27,9 @@ deps = AppDependencies()
 
 def init_dependencies(llm: LLMClient, policy: PolicyEngine, memory: MemoryStore):
     """Initialize route and scheduler dependencies. Called from main.py."""
+    from api.event_hub import hub
+    from voice.neural_tts import normalize_for_speech
+
     deps.llm_client = llm
     deps.policy_engine = policy
     deps.memory_store = memory
@@ -34,3 +37,26 @@ def init_dependencies(llm: LLMClient, policy: PolicyEngine, memory: MemoryStore)
     deps.executor = Executor(registry, policy)
     deps.synthesizer = Synthesizer(llm)
     scheduler_service.set_agent(deps.planner, deps.executor, deps.synthesizer)
+
+    async def _on_scheduler_execute(job: dict, run_result: dict):
+        status = run_result.get("status", "success")
+        name = job.get("name") or "Scheduled Task"
+        output = (run_result.get("output") or "").strip()
+        error = (run_result.get("error") or "").strip()
+        if status == "success":
+            summary = output or f"{name} completed."
+            spoken = normalize_for_speech(f"Scheduled job {name} finished. {summary}", max_chars=240)
+        else:
+            summary = error or f"{name} failed."
+            spoken = normalize_for_speech(f"Scheduled job {name} failed: {summary}", max_chars=240)
+        await hub.emit_task_notification(
+            task_id=job.get("id", ""),
+            status="completed" if status == "success" else "failed",
+            title=f"Scheduled: {name}",
+            summary=summary,
+            spoken_summary=spoken,
+            reversible_steps=0,
+            source="scheduler",
+        )
+
+    scheduler_service.set_executor(_on_scheduler_execute)

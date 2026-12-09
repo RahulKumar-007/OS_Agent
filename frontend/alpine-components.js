@@ -63,8 +63,9 @@ function fmtTime() {
     await window.__aegisAuthReady;
     const base = new URL(typeof API_BASE !== "undefined" ? API_BASE : window.location.origin);
     const wsProto = base.protocol === "https:" ? "wss:" : "ws:";
-    const tok = window.__aegisToken ? `?token=${encodeURIComponent(window.__aegisToken)}` : "";
-    return `${wsProto}//${base.host}${path}${tok}`;
+    if (!window.__aegisToken) return `${wsProto}//${base.host}${path}`;
+    const sep = path.includes("?") ? "&" : "?";
+    return `${wsProto}//${base.host}${path}${sep}token=${encodeURIComponent(window.__aegisToken)}`;
   };
 
   window.aegisAuthUrl = function (url) {
@@ -155,7 +156,7 @@ document.addEventListener("alpine:init", () => {
         return;
       }
       try {
-        const wsUrl = await window.aegisWsUrl("/ws");
+        const wsUrl = await window.aegisWsUrl("/ws?client=main");
         const sock = new WebSocket(wsUrl);
         this._ws = sock;
 
@@ -171,7 +172,25 @@ document.addEventListener("alpine:init", () => {
             return;
           }
 
-          if (msg.type === "status" && this.thinking && !this.thinking.done) {
+          if (msg.type === "initial_sync") {
+            if (!this.conversationId && msg.conversation_id) {
+              this.conversationId = msg.conversation_id;
+            }
+          } else if (msg.type === "user_message") {
+            this.conversationId = msg.conversation_id || this.conversationId;
+            this.activeTaskId = msg.task_id || this.activeTaskId;
+            this._streamingMsgIdx = -1;
+            this.messages.push({ kind: "user", text: msg.message || "", ts: fmtTime() });
+            this.thinking = { done: false, steps: [], duration: null, streamPreview: "", statusText: "Processing Companion directive…", tokenCount: 0 };
+            this.busy = true;
+            setAiState("thinking");
+          } else if (msg.type === "task_executing") {
+            this.executing = true;
+            this.liveSteps = [];
+            setAiState("executing");
+          } else if (msg.type === "task_notification") {
+            showToast(`${msg.title || "Task"}: ${msg.summary || ""}`, msg.status === "failed" ? "error" : "success");
+          } else if (msg.type === "status" && this.thinking && !this.thinking.done) {
             this.thinking.statusText = msg.message || "Reasoning…";
           } else if (msg.type === "token" && this.thinking && !this.thinking.done) {
             this.thinking.tokenCount = (this.thinking.tokenCount || 0) + 1;
@@ -307,6 +326,7 @@ document.addEventListener("alpine:init", () => {
           mode: this.executionMode || "auto",
           permission_mode: permissionMode || "ask_each",
           stream: true,
+          origin: "main",
         }));
         return;
       }

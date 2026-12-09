@@ -1,15 +1,35 @@
 """
-Voice & Audio Intelligence routes (STT, TTS, upload transcription with chunked streaming).
+Voice & Audio Intelligence routes (STT, TTS, upload transcription,
+Companion Neural Voice TTS, Custom Wake-Word Enrollment, and Audio Streaming).
 """
+import asyncio
+import json
 import os
 import shutil
 import tempfile
-from typing import Optional
+from typing import List, Optional
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+import numpy as np
+from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
 from pydantic import BaseModel
 
+from auth import extract_token_from_websocket, is_auth_enabled, verify_token
+from database.models import get_setting, set_setting
 from tools.base import registry
+from voice.neural_tts import (
+    download_kokoro_pack,
+    get_neural_tts_status,
+    split_sentences,
+    synthesize_wav_sync,
+)
+from voice.wake_word import (
+    SAMPLE_RATE,
+    decode_wav_to_float32,
+    transcribe_pcm_sync,
+    wake_word_manager,
+    warmup_whisper_sync,
+)
 
 router = APIRouter()
 
@@ -217,3 +237,346 @@ async def voice_audio_info(request: AudioInfoRequest):
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
     return result.data
+
+
+# ─── Companion Neural TTS, Config & Custom Wake-Word Routes ────────────────────
+
+DEFAULT_COMPANION_CONFIG = {
+    "activation_mode": "wake_word",  # "wake_word" | "ptt" | "continuous"
+    "voice_profile": "jarvis",
+    "speech_speed": 0.98,
+    "dsp_preset": "jarvis_studio",
+    "whisper_model": "tiny.en",
+    "voice_muted": False,
+    "dnd": False,
+    "auto_open_on_approval": True,
+    "auto_speak_completion": True,
+    "follow_up_window_sec": 12,
+    "approval_window_sec": 15,
+    "chimes_enabled": True,
+    "enabled_on_minimize": False,
+}
+
+
+class NeuralTTSRequest(BaseModel):
+    text: str
+    profile: Optional[str] = "jarvis"
+    speed: Optional[float] = None
+    dsp_preset: Optional[str] = None
+    normalize: Optional[bool] = True
+
+
+class CompanionConfigUpdate(BaseModel):
+    activation_mode: Optional[str] = None
+    voice_profile: Optional[str] = None
+    speech_speed: Optional[float] = None
+    dsp_preset: Optional[str] = None
+    whisper_model: Optional[str] = None
+    voice_muted: Optional[bool] = None
+    dnd: Optional[bool] = None
+    auto_open_on_approval: Optional[bool] = None
+    auto_speak_completion: Optional[bool] = None
+    follow_up_window_sec: Optional[int] = None
+    approval_window_sec: Optional[int] = None
+    chimes_enabled: Optional[bool] = None
+    enabled_on_minimize: Optional[bool] = None
+
+
+class WakeWordSensitivityRequest(BaseModel):
+    sensitivity: str
+
+
+@router.get("/api/voice/companion/status")
+async def companion_voice_status():
+    cfg = await get_setting("companion_config", default={})
+    merged = {**DEFAULT_COMPANION_CONFIG, **(cfg if isinstance(cfg, dict) else {})}
+    return {
+        "config": merged,
+        "neural_tts": get_neural_tts_status(),
+        "wake_word": wake_word_manager.get_status(),
+    }
+
+
+@router.get("/api/voice/companion/config")
+async def get_companion_config():
+    cfg = await get_setting("companion_config", default={})
+    return {**DEFAULT_COMPANION_CONFIG, **(cfg if isinstance(cfg, dict) else {})}
+
+
+@router.put("/api/voice/companion/config")
+async def update_companion_config(update: CompanionConfigUpdate):
+    current = await get_setting("companion_config", default={})
+    merged = {**DEFAULT_COMPANION_CONFIG, **(current if isinstance(current, dict) else {})}
+    for k, v in update.model_dump().items():
+        if v is not None:
+            merged[k] = v
+    await set_setting("companion_config", merged)
+    return merged
+
+
+@router.post("/api/voice/warmup")
+async def warmup_companion_voice(model: str = "tiny.en"):
+    res = await asyncio.to_thread(warmup_whisper_sync, model)
+    return {"whisper": res, "neural_tts": get_neural_tts_status()}
+
+
+@router.post("/api/voice/neural/download")
+async def start_neural_pack_download():
+    asyncio.create_task(download_kokoro_pack())
+    await asyncio.sleep(0.05)
+    return get_neural_tts_status()
+
+
+@router.get("/api/voice/neural/status")
+async def neural_pack_status():
+    return get_neural_tts_status()
+
+
+@router.post("/api/voice/tts-wav")
+async def synthesize_tts_wav(request: NeuralTTSRequest):
+    """Synthesize speech to WAV bytes using the specialized JARVIS neural voice engine."""
+    wav_bytes, meta = await asyncio.to_thread(
+        synthesize_wav_sync,
+        request.text,
+        request.profile or "jarvis",
+        request.speed,
+        request.dsp_preset,
+        True if request.normalize is None else request.normalize,
+    )
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={
+            "X-Voice-Engine": str(meta.get("engine", "")),
+            "X-Voice-Tier": str(meta.get("engine_tier", "")),
+            "X-Voice-Profile": str(meta.get("profile", "")),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/api/voice/tts-chunks")
+async def split_tts_chunks(request: NeuralTTSRequest):
+    """Split response text into natural spoken sentence chunks for streaming playback."""
+    return {"chunks": split_sentences(request.text)}
+
+
+@router.post("/api/voice/transcribe-pcm")
+async def transcribe_pcm_upload(
+    file: UploadFile = File(...),
+    model: str = "tiny.en",
+    hotwords: Optional[str] = None,
+):
+    """Fast in-memory WAV transcription using cached faster-whisper singleton."""
+    raw = await file.read()
+    try:
+        pcm, _ = decode_wav_to_float32(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid WAV audio: {exc}")
+    res = await asyncio.to_thread(transcribe_pcm_sync, pcm, model, "en", hotwords)
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Transcription failed"))
+    return res
+
+
+@router.get("/api/voice/wake-word/status")
+async def wake_word_status():
+    return wake_word_manager.get_status()
+
+
+@router.post("/api/voice/wake-word/enroll")
+async def wake_word_enroll(
+    phrase: str = "hey aegis",
+    sensitivity: str = "balanced",
+    samples: List[UploadFile] = File(...),
+    noise_sample: Optional[UploadFile] = File(None),
+):
+    """Enroll 2-6 recorded WAV samples for a personalized custom wake word."""
+    pcm_list = []
+    for s in samples:
+        raw = await s.read()
+        try:
+            pcm, _ = decode_wav_to_float32(raw)
+            pcm_list.append(pcm)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid WAV sample '{s.filename}': {exc}")
+
+    noise_pcm = None
+    if noise_sample is not None:
+        try:
+            noise_pcm, _ = decode_wav_to_float32(await noise_sample.read())
+        except Exception:
+            noise_pcm = None
+
+    try:
+        status = await asyncio.to_thread(
+            wake_word_manager.enroll_samples,
+            phrase,
+            pcm_list,
+            sensitivity,
+            noise_pcm,
+        )
+        return status
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/voice/wake-word/test")
+async def wake_word_test(sample: UploadFile = File(...)):
+    """Test a recorded WAV sample against the enrolled wake word and return similarity metrics."""
+    raw = await sample.read()
+    try:
+        pcm, _ = decode_wav_to_float32(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid WAV sample: {exc}")
+    return await asyncio.to_thread(wake_word_manager.detect, pcm, True)
+
+
+@router.post("/api/voice/wake-word/sensitivity")
+async def wake_word_set_sensitivity(req: WakeWordSensitivityRequest):
+    try:
+        return wake_word_manager.set_sensitivity(req.sensitivity)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/api/voice/wake-word")
+async def wake_word_delete():
+    wake_word_manager.delete_profile()
+    return wake_word_manager.get_status()
+
+
+@router.websocket("/ws/companion-audio")
+async def companion_audio_ws(websocket: WebSocket):
+    """
+    Real-time 16kHz Int16 PCM audio stream for Companion Mode:
+      - mode="wake_armed": runs VAD + custom enrolled wake-word detection on speech bursts
+      - mode="listening_command": buffers spoken command until 1.1s silence hangover -> Whisper STT
+      - mode="idle": ignores incoming frames (echo guard / muted)
+    """
+    if is_auth_enabled() and not verify_token(extract_token_from_websocket(websocket)):
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+
+    mode = "idle"  # idle | wake_armed | listening_command
+    whisper_model = "tiny.en"
+    speech_buf: List[np.ndarray] = []
+    in_speech = False
+    silence_frames = 0
+    max_speech_samples = SAMPLE_RATE * 14  # cap single utterance at 14s
+    wake_max_samples = SAMPLE_RATE * 2.8   # cap wake-word burst at 2.8s
+
+    def _current_noise_floor() -> float:
+        st = wake_word_manager.get_status()
+        prof = st.get("profile") or {}
+        return float(prof.get("noise_floor", 0.008))
+
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+
+            if msg.get("text") is not None:
+                try:
+                    ctrl = json.loads(msg["text"])
+                except json.JSONDecodeError:
+                    continue
+                ctype = ctrl.get("type")
+                if ctype == "mode":
+                    new_mode = ctrl.get("mode", "idle")
+                    # Flush any pending command when explicitly stopping listening
+                    if mode == "listening_command" and new_mode == "idle" and speech_buf:
+                        pcm = np.concatenate(speech_buf)
+                        speech_buf.clear()
+                        in_speech = False
+                        silence_frames = 0
+                        if pcm.size >= int(SAMPLE_RATE * 0.3):
+                            tr = await asyncio.to_thread(transcribe_pcm_sync, pcm, whisper_model)
+                            await websocket.send_json({
+                                "type": "transcript_final",
+                                "text": (tr.get("text") or "").strip(),
+                                "duration_seconds": tr.get("duration_seconds", 0),
+                            })
+                    else:
+                        speech_buf.clear()
+                        in_speech = False
+                        silence_frames = 0
+                    mode = new_mode
+                    if ctrl.get("whisper_model"):
+                        whisper_model = str(ctrl["whisper_model"])
+                    await websocket.send_json({"type": "mode_ack", "mode": mode})
+                elif ctype == "ping":
+                    await websocket.send_json({"type": "pong"})
+                continue
+
+            raw_bytes = msg.get("bytes")
+            if not raw_bytes or mode == "idle":
+                continue
+
+            chunk = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+            if chunk.size == 0:
+                continue
+
+            rms = float(np.sqrt(np.mean(chunk ** 2)))
+            thresh = max(0.012, _current_noise_floor() * 2.1)
+            chunk_ms = (chunk.size / float(SAMPLE_RATE)) * 1000.0
+            hangover_limit = max(3, int((550 if mode == "wake_armed" else 1050) / max(chunk_ms, 20.0)))
+
+            if rms >= thresh:
+                if not in_speech:
+                    in_speech = True
+                    speech_buf.clear()
+                speech_buf.append(chunk)
+                silence_frames = 0
+            elif in_speech:
+                speech_buf.append(chunk)
+                silence_frames += 1
+
+            total_samples = sum(c.size for c in speech_buf)
+            cap = wake_max_samples if mode == "wake_armed" else max_speech_samples
+            ended = in_speech and (silence_frames >= hangover_limit or total_samples >= cap)
+
+            if ended:
+                pcm = np.concatenate(speech_buf)
+                speech_buf.clear()
+                in_speech = False
+                silence_frames = 0
+
+                if pcm.size < int(SAMPLE_RATE * 0.25):
+                    continue
+
+                if mode == "wake_armed":
+                    res = await asyncio.to_thread(wake_word_manager.detect, pcm, True)
+                    if res.get("detected"):
+                        mode = "listening_command"
+                        await websocket.send_json({
+                            "type": "wake_detected",
+                            "phrase": res.get("phrase"),
+                            "acoustic_score": res.get("acoustic_score"),
+                            "phonetic_score": res.get("phonetic_score"),
+                            "combined_score": res.get("combined_score"),
+                            "transcript": res.get("transcript"),
+                        })
+                elif mode == "listening_command":
+                    prof = (wake_word_manager.get_status().get("profile") or {})
+                    tr = await asyncio.to_thread(
+                        transcribe_pcm_sync,
+                        pcm,
+                        whisper_model,
+                        "en",
+                        prof.get("phrase"),
+                    )
+                    text = (tr.get("text") or "").strip()
+                    if text:
+                        await websocket.send_json({
+                            "type": "transcript_final",
+                            "text": text,
+                            "duration_seconds": tr.get("duration_seconds", 0),
+                        })
+                    else:
+                        await websocket.send_json({"type": "speech_empty"})
+    except WebSocketDisconnect:
+        pass
+

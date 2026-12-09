@@ -313,6 +313,22 @@ if os.path.isdir(FRONTEND_DIR):
     async def serve_alpine_js():
         return FileResponse(os.path.join(FRONTEND_DIR, "alpine-components.js"), media_type="application/javascript")
 
+    @app.get("/shared-client.js")
+    async def serve_shared_client_js():
+        return FileResponse(os.path.join(FRONTEND_DIR, "shared-client.js"), media_type="application/javascript")
+
+    @app.get("/companion.html")
+    async def serve_companion_html():
+        return FileResponse(os.path.join(FRONTEND_DIR, "companion.html"))
+
+    @app.get("/companion.css")
+    async def serve_companion_css():
+        return FileResponse(os.path.join(FRONTEND_DIR, "companion.css"), media_type="text/css")
+
+    @app.get("/companion.js")
+    async def serve_companion_js():
+        return FileResponse(os.path.join(FRONTEND_DIR, "companion.js"), media_type="application/javascript")
+
 
 # Global Exception Handler (RFC 7807 problem details format)
 @app.exception_handler(Exception)

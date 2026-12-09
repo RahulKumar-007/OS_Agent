@@ -1,4 +1,15 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  nativeImage,
+  screen,
+  shell,
+} = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -12,8 +23,84 @@ const ICON_PATH = path.join(ROOT_DIR, "frontend", "assets", "aegis.svg");
 const APP_URL = process.env.AEGIS_URL || "http://127.0.0.1:8000";
 const SESSION_TOKEN = process.env.AEGIS_API_TOKEN || crypto.randomBytes(32).toString("hex");
 
+const COMPANION_SIZES = {
+  orb: { width: 72, height: 72 },
+  pill: { width: 336, height: 80 },
+  drawer: { width: 392, height: 500 },
+  alert: { width: 372, height: 204 },
+};
+
 let mainWindow = null;
+let companionWindow = null;
+let tray = null;
 let backendProc = null;
+let isQuitting = false;
+
+let companionState = "pill";
+let anchorRect = null; // tracks pill/orb screen rect so drawer/alert expand cleanly
+let sharedUiState = {
+  companionActive: false,
+  voiceMuted: false,
+  dnd: false,
+  micState: "idle",
+  conversationId: null,
+};
+
+function getBoundsStorePath() {
+  return path.join(app.getPath("userData"), "companion-bounds.json");
+}
+
+function loadSavedAnchor() {
+  try {
+    const p = getBoundsStorePath();
+    if (fs.existsSync(p)) {
+      const data = JSON.parse(fs.readFileSync(p, "utf8"));
+      if (typeof data.x === "number" && typeof data.y === "number") {
+        return data;
+      }
+    }
+  } catch {}
+  const wa = screen.getPrimaryDisplay().workArea;
+  const sz = COMPANION_SIZES.pill;
+  return {
+    x: wa.x + wa.width - sz.width - 24,
+    y: wa.y + wa.height - sz.height - 24,
+    state: "pill",
+  };
+}
+
+function saveAnchor(data) {
+  try {
+    fs.mkdirSync(app.getPath("userData"), { recursive: true });
+    fs.writeFileSync(getBoundsStorePath(), JSON.stringify(data, null, 2));
+  } catch {}
+}
+
+function clampToWorkArea(x, y, width, height) {
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(x + width / 2),
+    y: Math.round(y + height / 2),
+  });
+  const wa = display.workArea;
+  const clampedX = Math.max(wa.x + 8, Math.min(x, wa.x + wa.width - width - 8));
+  const clampedY = Math.max(wa.y + 8, Math.min(y, wa.y + wa.height - height - 8));
+  return { x: Math.round(clampedX), y: Math.round(clampedY), workArea: wa };
+}
+
+function broadcastSharedState() {
+  for (const win of [mainWindow, companionWindow]) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("aegis:sharedState", sharedUiState);
+    }
+  }
+  rebuildTrayMenu();
+}
+
+function sendCompanionEvent(evt) {
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.webContents.send("aegis:companionEvent", evt);
+  }
+}
 
 function checkHealth() {
   return new Promise((resolve) => {
@@ -137,6 +224,14 @@ function createWindow() {
     ).catch(() => {});
   });
 
+  mainWindow.on("close", () => {
+    isQuitting = true;
+    if (companionWindow && !companionWindow.isDestroyed()) {
+      companionWindow.destroy();
+      companionWindow = null;
+    }
+  });
+
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("http://") || url.startsWith("https://")) {
       shell.openExternal(url);
@@ -147,6 +242,225 @@ function createWindow() {
   mainWindow.loadURL(APP_URL);
 }
 
+function createCompanionWindow() {
+  if (companionWindow && !companionWindow.isDestroyed()) return companionWindow;
+
+  const saved = loadSavedAnchor();
+  const initSize = COMPANION_SIZES[saved.state] || COMPANION_SIZES.pill;
+  const clamped = clampToWorkArea(saved.x, saved.y, initSize.width, initSize.height);
+  anchorRect = { x: clamped.x, y: clamped.y, width: initSize.width, height: initSize.height };
+
+  companionWindow = new BrowserWindow({
+    x: clamped.x,
+    y: clamped.y,
+    width: initSize.width,
+    height: initSize.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    title: "AEGIS Companion",
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  try {
+    companionWindow.setAlwaysOnTop(true, "floating");
+    companionWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch {}
+
+  companionWindow.on("close", (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      exitCompanionMode();
+    }
+  });
+
+  companionWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("http://") || url.startsWith("https://")) {
+      shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  companionWindow.loadURL(`${APP_URL}/companion.html`);
+  return companionWindow;
+}
+
+function applyCompanionStateBounds(nextState) {
+  const win = createCompanionWindow();
+  const prevState = companionState;
+  const curBounds = win.getBounds();
+  if (prevState === "pill" || prevState === "orb") {
+    anchorRect = { ...curBounds };
+  }
+  const base = anchorRect || curBounds;
+  const targetSize = COMPANION_SIZES[nextState] || COMPANION_SIZES.pill;
+  companionState = nextState;
+
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(base.x + base.width / 2),
+    y: Math.round(base.y + base.height / 2),
+  });
+  const wa = display.workArea;
+  const isBottomHalf = base.y + base.height / 2 > wa.y + wa.height / 2;
+
+  // Keep right edge aligned if near right half, left edge if near left half
+  const isRightHalf = base.x + base.width / 2 > wa.x + wa.width / 2;
+  let nextX = isRightHalf ? base.x + base.width - targetSize.width : base.x;
+  let nextY = isBottomHalf ? base.y + base.height - targetSize.height : base.y;
+
+  const clamped = clampToWorkArea(nextX, nextY, targetSize.width, targetSize.height);
+  win.setBounds({
+    x: clamped.x,
+    y: clamped.y,
+    width: targetSize.width,
+    height: targetSize.height,
+  });
+
+  return {
+    state: nextState,
+    anchorSide: isBottomHalf ? "bottom" : "top",
+    bounds: win.getBounds(),
+  };
+}
+
+function enterCompanionMode() {
+  const win = createCompanionWindow();
+  sharedUiState.companionActive = true;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.minimize();
+  }
+  if (win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", () => {
+      win.show();
+      try {
+        win.setAlwaysOnTop(true, "floating");
+      } catch {}
+      broadcastSharedState();
+      sendCompanionEvent({ type: "entered_companion" });
+    });
+  } else {
+    win.show();
+    try {
+      win.setAlwaysOnTop(true, "floating");
+    } catch {}
+    broadcastSharedState();
+    sendCompanionEvent({ type: "entered_companion" });
+  }
+}
+
+function exitCompanionMode() {
+  sharedUiState.companionActive = false;
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.hide();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+  broadcastSharedState();
+}
+
+function toggleCompanionMode() {
+  if (sharedUiState.companionActive) {
+    exitCompanionMode();
+  } else {
+    enterCompanionMode();
+  }
+}
+
+function createTray() {
+  if (process.env.AEGIS_CAPTURE_AND_QUIT) return;
+  try {
+    let icon = fs.existsSync(ICON_PATH) ? nativeImage.createFromPath(ICON_PATH) : nativeImage.createEmpty();
+    if (icon.isEmpty()) {
+      // Fallback 16x16 indigo square icon so Tray works across Linux desktop environments
+      const pngBase64 =
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAKUlEQVR42mNgGAWjAA+oYGBg+M+ABpgYGBgY/zOQAsbUAKOAUUAcAAAv9g0R6W8qkgAAAABJRU5ErkJggg==";
+      icon = nativeImage.createFromDataURL(`data:image/png;base64,${pngBase64}`);
+    }
+    tray = new Tray(icon.resize({ width: 18, height: 18 }));
+    tray.setToolTip("AEGIS — Autonomous OS Intelligence");
+    tray.on("click", () => toggleCompanionMode());
+    rebuildTrayMenu();
+  } catch (err) {
+    console.warn("Tray unavailable:", err.message);
+  }
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const menu = Menu.buildFromTemplate([
+    {
+      label: sharedUiState.companionActive ? "Restore Full AEGIS" : "Enable Companion Mode",
+      click: () => toggleCompanionMode(),
+    },
+    {
+      label: "Push-to-Talk Voice (Ctrl+Shift+Space)",
+      click: () => sendCompanionEvent({ type: "hotkey_ptt" }),
+    },
+    { type: "separator" },
+    {
+      label: "Mute Assistant Voice",
+      type: "checkbox",
+      checked: Boolean(sharedUiState.voiceMuted),
+      click: (item) => {
+        sharedUiState.voiceMuted = item.checked;
+        broadcastSharedState();
+      },
+    },
+    {
+      label: "Do Not Disturb (Silent Alerts)",
+      type: "checkbox",
+      checked: Boolean(sharedUiState.dnd),
+      click: (item) => {
+        sharedUiState.dnd = item.checked;
+        broadcastSharedState();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Show Workspace",
+      click: () => exitCompanionMode(),
+    },
+    {
+      label: "Quit AEGIS",
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function registerShortcuts() {
+  try {
+    globalShortcut.register("CommandOrControl+Shift+A", () => {
+      toggleCompanionMode();
+    });
+    globalShortcut.register("CommandOrControl+Shift+Space", () => {
+      if (!sharedUiState.companionActive) {
+        enterCompanionMode();
+      }
+      sendCompanionEvent({ type: "hotkey_ptt" });
+    });
+  } catch (err) {
+    console.warn("Global shortcut registration failed:", err.message);
+  }
+}
+
 // IPC handlers
 ipcMain.on("aegis:minimize", () => mainWindow?.minimize());
 ipcMain.on("aegis:toggleMaximize", () => {
@@ -154,7 +468,10 @@ ipcMain.on("aegis:toggleMaximize", () => {
   if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
 });
-ipcMain.on("aegis:close", () => mainWindow?.close());
+ipcMain.on("aegis:close", () => {
+  isQuitting = true;
+  mainWindow?.close();
+});
 ipcMain.on("aegis:openExternal", (_ev, url) => {
   if (typeof url === "string" && /^https?:\/\//i.test(url)) {
     shell.openExternal(url);
@@ -176,6 +493,96 @@ ipcMain.handle("aegis:pickFile", async (_ev, title) => {
   return res.canceled ? null : res.filePaths[0] || null;
 });
 
+// Companion IPC handlers
+ipcMain.on("aegis:enterCompanion", () => enterCompanionMode());
+ipcMain.on("aegis:exitCompanion", () => exitCompanionMode());
+ipcMain.on("aegis:toggleCompanion", () => toggleCompanionMode());
+ipcMain.handle("aegis:companionSetState", (_ev, nextState) => applyCompanionStateBounds(nextState));
+ipcMain.on("aegis:companionMoveTo", (_ev, { x, y }) => {
+  if (!companionWindow || companionWindow.isDestroyed()) return;
+  const b = companionWindow.getBounds();
+  const clamped = clampToWorkArea(x, y, b.width, b.height);
+  companionWindow.setPosition(clamped.x, clamped.y, false);
+  if (companionState === "pill" || companionState === "orb") {
+    anchorRect = { x: clamped.x, y: clamped.y, width: b.width, height: b.height };
+  }
+});
+ipcMain.handle("aegis:companionSnap", () => {
+  if (!companionWindow || companionWindow.isDestroyed()) return null;
+  const b = companionWindow.getBounds();
+  const display = screen.getDisplayNearestPoint({
+    x: Math.round(b.x + b.width / 2),
+    y: Math.round(b.y + b.height / 2),
+  });
+  const wa = display.workArea;
+  let sx = b.x;
+  let sy = b.y;
+  const snapThresh = 22;
+  const margin = 16;
+
+  if (Math.abs(sx - wa.x) < snapThresh) sx = wa.x + margin;
+  else if (Math.abs(wa.x + wa.width - (sx + b.width)) < snapThresh) sx = wa.x + wa.width - b.width - margin;
+
+  if (Math.abs(sy - wa.y) < snapThresh) sy = wa.y + margin;
+  else if (Math.abs(wa.y + wa.height - (sy + b.height)) < snapThresh) sy = wa.y + wa.height - b.height - margin;
+
+  const clamped = clampToWorkArea(sx, sy, b.width, b.height);
+  companionWindow.setPosition(clamped.x, clamped.y, false);
+  if (companionState === "pill" || companionState === "orb") {
+    anchorRect = { x: clamped.x, y: clamped.y, width: b.width, height: b.height };
+    saveAnchor({ x: clamped.x, y: clamped.y, state: companionState });
+  }
+  return companionWindow.getBounds();
+});
+ipcMain.handle("aegis:companionGetBounds", () => {
+  if (!companionWindow || companionWindow.isDestroyed()) return null;
+  return companionWindow.getBounds();
+});
+ipcMain.on("aegis:syncSharedState", (_ev, patch) => {
+  if (patch && typeof patch === "object") {
+    sharedUiState = { ...sharedUiState, ...patch };
+    broadcastSharedState();
+  }
+});
+ipcMain.handle("aegis:getSharedState", () => sharedUiState);
+ipcMain.on("aegis:companionContextMenu", (ev) => {
+  const menu = Menu.buildFromTemplate([
+    {
+      label: companionState === "orb" ? "Expand Pill" : "Minimize to Orb",
+      click: () => sendCompanionEvent({ type: "toggle_orb" }),
+    },
+    {
+      label: "View Active Thread",
+      click: () => sendCompanionEvent({ type: "open_drawer" }),
+    },
+    {
+      label: "Talk Now (PTT)",
+      click: () => sendCompanionEvent({ type: "hotkey_ptt" }),
+    },
+    { type: "separator" },
+    {
+      label: sharedUiState.voiceMuted ? "Unmute Assistant Voice" : "Mute Assistant Voice",
+      click: () => {
+        sharedUiState.voiceMuted = !sharedUiState.voiceMuted;
+        broadcastSharedState();
+      },
+    },
+    {
+      label: sharedUiState.dnd ? "Disable Do Not Disturb" : "Do Not Disturb",
+      click: () => {
+        sharedUiState.dnd = !sharedUiState.dnd;
+        broadcastSharedState();
+      },
+    },
+    { type: "separator" },
+    {
+      label: "Restore Full AEGIS",
+      click: () => exitCompanionMode(),
+    },
+  ]);
+  menu.popup({ window: BrowserWindow.fromWebContents(ev.sender) });
+});
+
 // Prevent GPU/sandbox glitches on some Linux NVIDIA setups while keeping hardware rendering fast
 app.commandLine.appendSwitch("enable-transparent-visuals");
 app.commandLine.appendSwitch("disable-gpu-sandbox");
@@ -184,6 +591,8 @@ app.whenReady().then(async () => {
   try {
     await ensureBackend();
     createWindow();
+    createTray();
+    registerShortcuts();
   } catch (err) {
     dialog.showErrorBox("AEGIS Startup Error", String(err.stack || err));
     app.quit();
@@ -196,5 +605,6 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
   stopBackend();
 });

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AEGIS Companion</title>
+    <link rel="stylesheet" href="/companion.css?v=20261206" />
+    <script src="/shared-client.js?v=20261206"></script>
+</head>
+<body class="state-pill anchor-bottom">
+    <div id="companionRoot" class="companion-root">
+
+        <!-- ── STATE 1: MINIMIZED FLOATING ORB ── -->
+        <div id="orbView" class="orb-view" title="Tap to expand · Drag to move · Right-click for menu">
+            <button id="orbButton" class="orb-core state-idle" aria-label="AEGIS Companion Orb">
+                <span class="orb-ring"></span>
+                <span class="orb-level-ring" id="orbLevelRing"></span>
+                <img src="/assets/aegis.svg" alt="AEGIS" class="orb-logo" />
+                <span id="orbBadge" class="orb-badge hidden">1</span>
+            </button>
+        </div>
+
+        <!-- ── STATE 3: ACTIVE THREAD DRAWER (shown above or below pill) ── -->
+        <section id="drawerView" class="drawer-view hidden">
+            <header class="drawer-header" id="drawerDragHandle">
+                <div class="drawer-title-wrap">
+                    <span class="status-dot" id="drawerWsDot"></span>
+                    <span class="drawer-title">Active Thread</span>
+                    <span class="drawer-sub" id="drawerConvTag">Live</span>
+                </div>
+                <div class="drawer-actions">
+                    <button id="drawerNewBtn" class="c-icon-btn" title="New Thread">+</button>
+                    <button id="drawerRestoreBtn" class="c-icon-btn" title="Open in Full AEGIS">↗</button>
+                    <button id="drawerCloseBtn" class="c-icon-btn" title="Collapse">▾</button>
+                </div>
+            </header>
+
+            <div id="drawerMessages" class="drawer-messages"></div>
+
+            <form id="drawerForm" class="drawer-composer">
+                <button type="button" id="drawerMicBtn" class="c-mic-btn" title="Talk">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                </button>
+                <input id="drawerInput" type="text" placeholder="Type or speak to AEGIS…" autocomplete="off" />
+                <button type="submit" class="c-send-btn" title="Send">➤</button>
+            </form>
+        </section>
+
+        <!-- ── STATE 4: PROACTIVE WAKE-UP ALERT CARD ── -->
+        <section id="alertView" class="alert-view hidden">
+            <div class="alert-header">
+                <span id="alertBadge" class="alert-tier-badge">PERMISSION</span>
+                <span id="alertTitle" class="alert-title">Approval Needed</span>
+                <button id="alertDismissBtn" class="c-icon-btn" title="Dismiss">✕</button>
+            </div>
+            <div id="alertBody" class="alert-body"></div>
+            <div id="alertHint" class="alert-voice-hint"></div>
+            <div id="alertActions" class="alert-actions"></div>
+        </section>
+
+        <!-- ── STATE 2: ACTIVE VOICE PILL ── -->
+        <div id="pillView" class="pill-view">
+            <button id="pillOrbBtn" class="pill-orb state-idle" title="Tap to talk / interrupt">
+                <span class="orb-ring"></span>
+                <span class="orb-level-ring" id="pillLevelRing"></span>
+                <img src="/assets/aegis.svg" alt="" class="pill-logo" />
+            </button>
+
+            <div id="pillCenter" class="pill-center" title="Tap to view active thread · Drag to move">
+                <div class="pill-status-row">
+                    <span id="pillStatusLabel" class="pill-status-label">AEGIS READY</span>
+                    <span id="pillWakeTag" class="pill-wake-tag"></span>
+                </div>
+                <div id="pillSubtext" class="pill-subtext">Tap to view thread or speak wake word…</div>
+            </div>
+
+            <div class="pill-controls">
+                <button id="pillMicBtn" class="c-icon-btn" title="Push to Talk (Ctrl+Shift+Space)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                </button>
+                <button id="pillMuteBtn" class="c-icon-btn" title="Mute / Unmute Voice">🔊</button>
+                <button id="pillThreadBtn" class="c-icon-btn" title="View Active Thread">💬</button>
+                <button id="pillMinBtn" class="c-icon-btn" title="Minimize to Orb">−</button>
+                <button id="pillRestoreBtn" class="c-icon-btn" title="Restore Full AEGIS">↗</button>
+            </div>
+        </div>
+
+    </div>
+    <script src="/companion.js?v=20261206"></script>
+</body>
+</html>

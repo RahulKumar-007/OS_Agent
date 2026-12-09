@@ -12,10 +12,24 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from api.deps import deps
+from api.event_hub import hub
 from auth import extract_token_from_websocket, is_auth_enabled, verify_token
 from database.models import get_db
+from tools.base import RISK_DESTRUCTIVE, RISK_SYSTEM_MUTATION
+from voice.neural_tts import normalize_for_speech
 
 router = APIRouter()
+
+
+def _build_permission_spoken_prompt(plan: dict) -> str:
+    summary = normalize_for_speech(plan.get("summary") or plan.get("goal") or "Execute planned actions", max_chars=180)
+    tier = plan.get("max_risk_tier", "read_only")
+    has_destructive = bool(plan.get("has_destructive_steps"))
+    if has_destructive or tier == RISK_DESTRUCTIVE:
+        return f"Warning, destructive action requires your permission: {summary}. Say confirm delete to proceed, or cancel."
+    if tier == RISK_SYSTEM_MUTATION:
+        return f"System action requires permission: {summary}. Say confirm execution to proceed, or cancel."
+    return f"Permission needed: {summary}. Say approve or cancel."
 
 
 class ChatRequest(BaseModel):
@@ -223,22 +237,47 @@ async def approve_task(request: ApproveRequest):
         conversation_id = task.get("conversation_id")
 
         await db.execute(
-            "UPDATE tasks SET status='executing', updated_at=? WHERE id=?",
+            "UPDATE tasks SET status='executing', updated_at=? WHERE id=? AND status='awaiting_approval'",
             (datetime.now().isoformat(), request.task_id),
         )
+        if db.total_changes == 0:
+            raise HTTPException(status_code=409, detail="Task was already approved or cancelled")
         await db.commit()
     finally:
         await db.close()
 
-    report = await deps.executor.execute_plan(request.task_id, plan)
+    await hub.broadcast({"type": "task_executing", "task_id": request.task_id, "conversation_id": conversation_id})
+
+    async def on_step(index, result):
+        await hub.broadcast({
+            "type": "step_complete",
+            "task_id": request.task_id,
+            "step_index": index,
+            "result": result,
+        })
+
+    report = await deps.executor.execute_plan(request.task_id, plan, on_step_complete=on_step)
     synthesis_result = await deps.synthesizer.process(user_input, plan, report)
     synthesis = synthesis_result.get("synthesis", {})
     report["synthesis"] = synthesis
+    spoken_summary = normalize_for_speech(
+        synthesis.get("summary") or f"Completed {report.get('completed_steps', 0)} steps.",
+        max_chars=240,
+    )
+    report["spoken_summary"] = spoken_summary
 
     if conversation_id and synthesis.get("summary"):
         await _record_conversation_turn(
             conversation_id, "assistant", synthesis["summary"], task_id=request.task_id
         )
+
+    await hub.broadcast({
+        "type": "execution_complete",
+        "task_id": request.task_id,
+        "conversation_id": conversation_id,
+        "spoken_summary": spoken_summary,
+        "report": report,
+    })
 
     return {
         "task_id": request.task_id,
@@ -260,6 +299,7 @@ async def reject_task(task_id: str):
     finally:
         await db.close()
 
+    await hub.broadcast({"type": "rejected", "task_id": task_id})
     return {"task_id": task_id, "status": "rejected"}
 
 
@@ -352,11 +392,22 @@ async def get_conversation(conversation_id: str):
 # ─── WebSocket for real-time updates & token streaming ─────────────────────────
 @router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    """WebSocket for real-time planning (token streaming) and step execution updates."""
+    """WebSocket for real-time planning (token streaming), execution updates, and multi-window sync."""
     if is_auth_enabled() and not verify_token(extract_token_from_websocket(websocket)):
         await websocket.close(code=4401)
         return
     await websocket.accept()
+    client_type = websocket.query_params.get("client", "web")
+    await hub.connect(websocket, client_type=client_type)
+
+    try:
+        sync_payload = await hub.build_initial_sync(
+            conversation_id=websocket.query_params.get("conversation_id") or None
+        )
+        await hub.send_to(websocket, sync_payload)
+    except Exception:
+        pass
+
     try:
         while True:
             data = await websocket.receive_text()
@@ -364,7 +415,14 @@ async def websocket_endpoint(websocket: WebSocket):
             mtype = msg.get("type")
 
             if mtype == "ping":
-                await websocket.send_json({"type": "pong"})
+                await hub.send_to(websocket, {"type": "pong"})
+                continue
+
+            if mtype == "sync_request":
+                sync_payload = await hub.build_initial_sync(
+                    conversation_id=msg.get("conversation_id") or None
+                )
+                await hub.send_to(websocket, sync_payload)
                 continue
 
             if mtype == "cancel":
@@ -372,7 +430,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 t = _active_tasks.get(tid) if tid else None
                 if t and not t.done():
                     t.cancel()
-                await websocket.send_json({"type": "cancelled", "task_id": tid})
+                await hub.broadcast({"type": "cancelled", "task_id": tid})
                 continue
 
             if mtype == "chat":
@@ -380,6 +438,19 @@ async def websocket_endpoint(websocket: WebSocket):
                 conversation_id = msg.get("conversation_id") or str(uuid.uuid4())
                 req_mode = (msg.get("mode") or "auto").lower()
                 perm_mode = msg.get("permission_mode") or "ask_each"
+                origin_client = msg.get("origin") or client_type
+
+                # Broadcast user message to peer windows (e.g. Companion -> Main or Main -> Companion)
+                await hub.broadcast(
+                    {
+                        "type": "user_message",
+                        "task_id": task_id,
+                        "conversation_id": conversation_id,
+                        "message": msg["message"],
+                        "origin": origin_client,
+                    },
+                    exclude=websocket,
+                )
 
                 context = {}
                 try:
@@ -397,9 +468,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 async def _handle_chat_msg():
                     if intent == "chat":
                         async def on_chat_token(token: str):
-                            await websocket.send_json({
+                            await hub.broadcast({
                                 "type": "chat_token",
                                 "task_id": task_id,
+                                "conversation_id": conversation_id,
                                 "content": token,
                             })
 
@@ -410,55 +482,59 @@ async def websocket_endpoint(websocket: WebSocket):
                             on_token=on_chat_token if msg.get("stream", True) else None,
                         )
                         if not reply_res.get("success"):
-                            await websocket.send_json({
+                            await hub.broadcast({
                                 "type": "error",
+                                "task_id": task_id,
                                 "message": reply_res.get("error", "Chat failed"),
                             })
                             return
                         reply = reply_res["reply"]
                         await _record_conversation_turn(conversation_id, "user", msg["message"], task_id=task_id)
                         await _record_conversation_turn(conversation_id, "assistant", reply, task_id=task_id)
-                        await websocket.send_json({
+                        await hub.broadcast({
                             "type": "chat_complete",
                             "task_id": task_id,
                             "conversation_id": conversation_id,
                             "reply": reply,
+                            "spoken_summary": normalize_for_speech(reply, max_chars=360),
+                            "origin": origin_client,
                         })
                         return
 
                     if req_mode == "react":
-                        # Iterative ReAct loop: execute read-only tools immediately, pause on mutations
                         from tools.base import RISK_READ_ONLY, registry as _reg
                         observations = []
                         await _record_conversation_turn(conversation_id, "user", msg["message"], task_id=task_id)
                         for step_idx in range(8):
-                            await websocket.send_json({
+                            await hub.broadcast({
                                 "type": "status",
                                 "task_id": task_id,
+                                "conversation_id": conversation_id,
                                 "message": f"ReAct step {step_idx + 1}: reasoning…",
                             })
                             step_res = await deps.planner.react_step(
                                 msg["message"], observations, context=context or None, history=history or None
                             )
                             if not step_res.get("success"):
-                                await websocket.send_json({"type": "error", "message": step_res.get("error", "ReAct failed")})
+                                await hub.broadcast({"type": "error", "task_id": task_id, "message": step_res.get("error", "ReAct failed")})
                                 return
                             dec = step_res["decision"]
                             if dec.get("action") == "final":
                                 ans = dec.get("answer", "")
                                 await _record_conversation_turn(conversation_id, "assistant", ans, task_id=task_id)
-                                await websocket.send_json({
+                                await hub.broadcast({
                                     "type": "chat_complete",
                                     "task_id": task_id,
                                     "conversation_id": conversation_id,
                                     "reply": ans,
+                                    "spoken_summary": normalize_for_speech(ans, max_chars=360),
+                                    "origin": origin_client,
                                 })
                                 return
                             tname = dec.get("tool", "")
                             targs = dec.get("args") or {}
                             tier = _reg.get_risk_tier(tname)
                             if tier != RISK_READ_ONLY and perm_mode != "allow_session":
-                                # Hand off remaining mutation as a single-step approval plan
                                 plan = deps.planner._validate_plan({
                                     "goal": msg["message"][:80],
                                     "summary": dec.get("thought") or f"Execute {tname}",
@@ -475,15 +551,18 @@ async def websocket_endpoint(websocket: WebSocket):
                                     await db.commit()
                                 finally:
                                     await db.close()
-                                await websocket.send_json({
+                                spoken_prompt = _build_permission_spoken_prompt(plan)
+                                await hub.broadcast({
                                     "type": "plan",
                                     "task_id": task_id,
                                     "conversation_id": conversation_id,
                                     "plan": plan,
                                     "auto_approved": False,
+                                    "spoken_prompt": spoken_prompt,
+                                    "origin": origin_client,
                                 })
+                                await hub.emit_permission_required(task_id, conversation_id, plan, spoken_prompt)
                                 return
-                            # Read-only or session-allowed step: validate PolicyEngine & execute
                             paths = deps.executor._extract_paths_from_args(tname, targs)
                             if paths:
                                 pol = deps.policy_engine.validate_action(tname, paths)
@@ -497,31 +576,35 @@ async def websocket_endpoint(websocket: WebSocket):
                             res = await asyncio.wait_for(tool_obj.execute(targs), timeout=60.0)
                             obs = {"step": step_idx, "tool": tname, "success": res.success, "message": res.message, "data": res.data}
                             observations.append(obs)
-                            await websocket.send_json({
+                            await hub.broadcast({
                                 "type": "step_complete",
                                 "task_id": task_id,
                                 "step_index": step_idx,
                                 "result": {"step_index": step_idx, "tool": tname, "status": "completed" if res.success else "failed", "message": res.message, "data": res.data},
                             })
-                        await websocket.send_json({
+                        await hub.broadcast({
                             "type": "chat_complete",
                             "task_id": task_id,
                             "conversation_id": conversation_id,
                             "reply": "Reached ReAct step budget. Please review the observations above.",
+                            "spoken_summary": "I reached the step limit. Please check the thread details.",
+                            "origin": origin_client,
                         })
                         return
 
                     # Standard Plan -> Approve -> Execute
-                    await websocket.send_json({
+                    await hub.broadcast({
                         "type": "status",
                         "task_id": task_id,
+                        "conversation_id": conversation_id,
                         "message": "Selecting relevant tools and drafting plan…",
                     })
 
                     async def on_token(token: str):
-                        await websocket.send_json({
+                        await hub.broadcast({
                             "type": "token",
                             "task_id": task_id,
+                            "conversation_id": conversation_id,
                             "content": token,
                         })
 
@@ -570,16 +653,22 @@ async def websocket_endpoint(websocket: WebSocket):
                                 and plan.get("max_risk_tier") == "read_only"
                             )
                         )
-                        await websocket.send_json({
+                        spoken_prompt = _build_permission_spoken_prompt(plan)
+                        await hub.broadcast({
                             "type": "plan",
                             "task_id": task_id,
                             "conversation_id": conversation_id,
                             "plan": plan,
                             "auto_approved": backend_auto_approve,
+                            "spoken_prompt": spoken_prompt,
+                            "origin": origin_client,
                         })
+                        if not backend_auto_approve:
+                            await hub.emit_permission_required(task_id, conversation_id, plan, spoken_prompt)
                     else:
-                        await websocket.send_json({
+                        await hub.broadcast({
                             "type": "error",
+                            "task_id": task_id,
                             "message": plan_result.get("error", "Planning failed"),
                         })
 
@@ -588,7 +677,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 try:
                     await bg
                 except asyncio.CancelledError:
-                    await websocket.send_json({"type": "cancelled", "task_id": task_id})
+                    await hub.broadcast({"type": "cancelled", "task_id": task_id})
                 finally:
                     _active_tasks.pop(task_id, None)
 
@@ -602,10 +691,10 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                     row = await cursor.fetchone()
                     if not row:
-                        await websocket.send_json({"type": "error", "message": "Task not found"})
+                        await hub.send_to(websocket, {"type": "error", "message": "Task not found"})
                         continue
                     if row["status"] != "awaiting_approval":
-                        await websocket.send_json({
+                        await hub.send_to(websocket, {
                             "type": "error",
                             "message": f"Task is not awaiting approval (status: {row['status']})",
                         })
@@ -614,15 +703,20 @@ async def websocket_endpoint(websocket: WebSocket):
                     user_input = row["user_input"]
                     conversation_id = row["conversation_id"]
                     await db.execute(
-                        "UPDATE tasks SET status='executing', updated_at=? WHERE id=?",
+                        "UPDATE tasks SET status='executing', updated_at=? WHERE id=? AND status='awaiting_approval'",
                         (datetime.now().isoformat(), task_id),
                     )
+                    if db.total_changes == 0:
+                        await hub.send_to(websocket, {"type": "error", "message": "Task already claimed"})
+                        continue
                     await db.commit()
                 finally:
                     await db.close()
 
+                await hub.broadcast({"type": "task_executing", "task_id": task_id, "conversation_id": conversation_id})
+
                 async def on_step(index, result):
-                    await websocket.send_json({
+                    await hub.broadcast({
                         "type": "step_complete",
                         "task_id": task_id,
                         "step_index": index,
@@ -633,15 +727,22 @@ async def websocket_endpoint(websocket: WebSocket):
                 synthesis_result = await deps.synthesizer.process(user_input, plan, report)
                 synthesis = synthesis_result.get("synthesis", {})
                 report["synthesis"] = synthesis
+                spoken_summary = normalize_for_speech(
+                    synthesis.get("summary") or f"Completed {report.get('completed_steps', 0)} steps.",
+                    max_chars=240,
+                )
+                report["spoken_summary"] = spoken_summary
 
                 if conversation_id and synthesis.get("summary"):
                     await _record_conversation_turn(
                         conversation_id, "assistant", synthesis["summary"], task_id=task_id
                     )
 
-                await websocket.send_json({
+                await hub.broadcast({
                     "type": "execution_complete",
                     "task_id": task_id,
+                    "conversation_id": conversation_id,
+                    "spoken_summary": spoken_summary,
                     "report": report,
                 })
 
@@ -656,10 +757,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     await db.commit()
                 finally:
                     await db.close()
-                await websocket.send_json({"type": "rejected", "task_id": task_id})
+                await hub.broadcast({"type": "rejected", "task_id": task_id})
 
     except WebSocketDisconnect:
-        pass
+        await hub.disconnect(websocket)
+    except Exception:
+        await hub.disconnect(websocket)
 
 
 # ─── Interactive Terminal (PTY) ────────────────────────────────────────────────

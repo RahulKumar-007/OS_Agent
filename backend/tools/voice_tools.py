@@ -67,8 +67,8 @@ def _transcribe_sync(path: str, model_size: str, language: Optional[str]) -> Dic
 
     try:
         if mod_name == "faster_whisper":
-            from faster_whisper import WhisperModel
-            model = WhisperModel(model_size, device="cpu", compute_type="int8")
+            from voice.wake_word import get_whisper_model
+            model = get_whisper_model(model_size)
             kwargs: Dict[str, Any] = {}
             if language:
                 kwargs["language"] = language

@@ -5,8 +5,9 @@ No bypass. Ever.
 """
 import os
 import fnmatch
+import re
 import yaml
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 
 class PolicyEngine:
@@ -251,6 +252,9 @@ class PolicyEngine:
             "git_push",
             "sqlite_query",
             "create_scheduled_job",
+            "delete_scheduled_job",
+            "run_scheduled_job",
+            "vscode_run_command",
             "batch_move",
             "organize_by_extension",
             "organize_by_date",
@@ -282,4 +286,356 @@ class PolicyEngine:
             "allowed_paths": self.allowed_paths,
             "denied_paths": self.denied_paths,
             "read_only_paths": self.read_only_paths,
+        }
+
+    # ── Context-Aware GUI & Skydive Safety Guardrails (Phase 3) ────────────
+
+    _GUI_SAFE_READ_TOOLS = {
+        "get_ui_tree",
+        "find_ui_elements",
+        "focus_ui_element",
+        "vision_locate",
+        "list_windows",
+        "get_active_window",
+        "display_info",
+        "list_installed_apps",
+        "clipboard_read",
+        "clipboard_history",
+        "mouse_move",
+        "scroll",
+        "focus_window",
+        "media_control",
+        "volume_control",
+    }
+
+    _GUI_DESTRUCTIVE_LABEL_RE = re.compile(
+        r"\b("
+        r"delete|remove|send|submit|pay|checkout|purchase|buy\s+now|"
+        r"confirm|format|empty\s+trash|erase|wipe|destroy|uninstall|"
+        r"revoke|overwrite|permanently|factory\s+reset|reset\s+all"
+        r")\b",
+        re.IGNORECASE,
+    )
+
+    _GUI_PASSWORD_RE = re.compile(
+        r"\b(password|passphrase|pin\s*code|secret\s*key|master\s*key)\b",
+        re.IGNORECASE,
+    )
+
+    _GUI_SAFE_HOTKEYS = {
+        "ctrl+l", "ctrl+f", "ctrl+t", "ctrl+c", "ctrl+v", "ctrl+a", "ctrl+z",
+        "ctrl+y", "ctrl+r", "ctrl+tab", "ctrl+shift+tab", "alt+left", "alt+right",
+        "tab", "shift+tab", "return", "enter", "escape", "esc", "space",
+        "backspace", "up", "down", "left", "right", "home", "end",
+        "page_up", "pageup", "page_down", "pagedown", "f5",
+    }
+
+    _GUI_DANGEROUS_HOTKEY_SET = {
+        "alt+f4",
+        "ctrl+q",
+        "ctrl+shift+q",
+        "ctrl+shift+delete",
+        "ctrl+shift+del",
+        "ctrl+alt+delete",
+        "ctrl+alt+del",
+        "ctrl+alt+backspace",
+        "shift+delete",
+        "shift+del",
+    }
+
+    _GUI_DESTRUCTIVE_APPS = {
+        "gnome-terminal", "terminal", "xterm", "konsole", "kitty", "alacritty",
+        "wezterm", "tilix", "terminator", "gparted", "gnome-disks", "disks",
+        "timeshift", "synaptic", "dconf-editor",
+    }
+
+    _GUI_SYSTEM_SETTINGS_WIN_RE = re.compile(
+        r"(settings|control-center|gparted|disks|partition|firewall|users|privacy|authentication|polkit)",
+        re.IGNORECASE,
+    )
+
+    _GUI_SYSTEM_RISKY_LABEL_RE = re.compile(
+        r"\b(reset|format|erase|factory|unlock|password|remove|disable|uninstall|partition|bootloader|firewall|privileges|administrator)\b",
+        re.IGNORECASE,
+    )
+
+    @staticmethod
+    def _normalize_hotkey(keys: Any) -> str:
+        if isinstance(keys, (list, tuple)):
+            parts = [str(k).strip().lower() for k in keys if str(k).strip()]
+        else:
+            parts = [p.strip().lower() for p in re.split(r"[+\s]+", str(keys or "")) if p.strip()]
+        alias = {
+            "control": "ctrl",
+            "control_l": "ctrl",
+            "control_r": "ctrl",
+            "ctrl_l": "ctrl",
+            "ctrl_r": "ctrl",
+            "alt_l": "alt",
+            "alt_r": "alt",
+            "shift_l": "shift",
+            "shift_r": "shift",
+            "super_l": "super",
+            "super_r": "super",
+            "del": "delete",
+            "ret": "return",
+        }
+        norm_parts = [alias.get(p, p) for p in parts]
+        mods = [m for m in ("ctrl", "alt", "shift", "super") if m in norm_parts]
+        non_mods = [p for p in norm_parts if p not in ("ctrl", "alt", "shift", "super")]
+        return "+".join(mods + non_mods)
+
+    def validate_gui_action(
+        self,
+        tool_name: str,
+        args: Optional[Dict[str, Any]] = None,
+        active_window: Optional[Dict[str, Any]] = None,
+        target_node: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Classify a GUI/desktop action into auto-safe vs mandatory pause & review.
+
+        Returns dict:
+            {
+                "allowed": bool,
+                "requires_approval": bool,
+                "risk_level": "safe" | "review" | "high_risk" | "destructive",
+                "category": str,
+                "reason": str,
+            }
+        """
+        tname = (tool_name or "").strip().lower()
+        args = args if isinstance(args, dict) else {}
+        win = active_window if isinstance(active_window, dict) else {}
+        node = target_node if isinstance(target_node, dict) else {}
+
+        # Also validate any filesystem paths embedded in args (denied zones still block)
+        paths_in_args: List[str] = []
+        for k, v in args.items():
+            if isinstance(v, str) and (v.startswith("/") or v.startswith("~")) and k in (
+                "path", "source", "target", "output", "cwd", "file_path", "directory"
+            ):
+                paths_in_args.append(v)
+        if paths_in_args:
+            path_pol = self.validate_action(tname, paths_in_args)
+            if not path_pol["allowed"]:
+                return {
+                    "allowed": False,
+                    "requires_approval": True,
+                    "risk_level": "destructive",
+                    "category": "denied_path",
+                    "reason": path_pol["reason"],
+                }
+
+        win_title = str(win.get("title") or "").strip()
+        win_class = str(win.get("wm_class") or win.get("app_name") or "").strip()
+        win_ctx = f"{win_title} {win_class}".strip()
+
+        node_role = str(node.get("role") or args.get("role") or "").strip().lower()
+        node_name = str(
+            node.get("name")
+            or node.get("text")
+            or args.get("name")
+            or args.get("target")
+            or args.get("label")
+            or ""
+        ).strip()
+        combined_label = " ".join(
+            part for part in (
+                str(node.get("name") or ""),
+                str(node.get("text") or ""),
+                str(args.get("name") or ""),
+                str(args.get("target") or ""),
+                str(args.get("label") or ""),
+            ) if part
+        ).strip()
+
+        # 1. Terminal / arbitrary execution / destructive system tools
+        if tname in (
+            "terminal_session",
+            "docker_exec",
+            "docker_action",
+            "package_manager",
+            "kill_process",
+            "edit_permissions",
+            "vscode_run_command",
+            "run_scheduled_job",
+            "delete_scheduled_job",
+            "git_push",
+        ):
+            return {
+                "allowed": True,
+                "requires_approval": True,
+                "risk_level": "destructive" if tname == "kill_process" else "high_risk",
+                "category": "terminal" if tname == "terminal_session" else "system_mutation",
+                "reason": f"High-risk tool '{tname}' requires confirmation.",
+            }
+
+        # 2. Auto-safe read-only & non-destructive navigation/media controls
+        if tname in self._GUI_SAFE_READ_TOOLS:
+            return {
+                "allowed": True,
+                "requires_approval": False,
+                "risk_level": "safe",
+                "category": "safe_read",
+                "reason": f"Auto-safe GUI operation '{tname}'.",
+            }
+
+        # 3. Password / secret text entry
+        if tname in ("type_text", "set_ui_text"):
+            is_pw_field = (
+                "password" in node_role
+                or bool(args.get("is_password"))
+                or bool(self._GUI_PASSWORD_RE.search(combined_label))
+            )
+            if is_pw_field:
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "high_risk",
+                    "category": "password_entry",
+                    "reason": "Typing into a password or secret field requires confirmation.",
+                }
+            if args.get("press_enter") and self._GUI_DESTRUCTIVE_LABEL_RE.search(combined_label):
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "destructive",
+                    "category": "destructive_label",
+                    "reason": f"Submitting into '{node_name or combined_label}' requires confirmation.",
+                }
+            if self._GUI_SYSTEM_SETTINGS_WIN_RE.search(win_ctx) and self._GUI_SYSTEM_RISKY_LABEL_RE.search(combined_label):
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "high_risk",
+                    "category": "system_settings",
+                    "reason": f"Modifying sensitive system setting '{node_name or combined_label}' requires confirmation.",
+                }
+            return {
+                "allowed": True,
+                "requires_approval": False,
+                "risk_level": "safe",
+                "category": "safe_text_entry",
+                "reason": "Non-sensitive text input.",
+            }
+
+        # 4. Dangerous hotkeys
+        if tname == "press_hotkey":
+            norm_hk = self._normalize_hotkey(args.get("keys"))
+            if norm_hk in self._GUI_DANGEROUS_HOTKEY_SET or (
+                "delete" in norm_hk and ("ctrl" in norm_hk or "shift" in norm_hk or "alt" in norm_hk)
+            ) or norm_hk.endswith("+f4"):
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "destructive",
+                    "category": "dangerous_hotkey",
+                    "reason": f"Dangerous hotkey '{norm_hk}' requires confirmation.",
+                }
+            if norm_hk in self._GUI_SAFE_HOTKEYS:
+                return {
+                    "allowed": True,
+                    "requires_approval": False,
+                    "risk_level": "safe",
+                    "category": "safe_navigation",
+                    "reason": f"Safe navigation hotkey '{norm_hk}'.",
+                }
+            return {
+                "allowed": True,
+                "requires_approval": True,
+                "risk_level": "review",
+                "category": "hotkey_review",
+                "reason": f"Hotkey '{norm_hk}' requires review.",
+            }
+
+        # 5. Window actions
+        if tname == "window_action":
+            act = str(args.get("action") or "").strip().lower()
+            if act == "close":
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "destructive",
+                    "category": "window_close",
+                    "reason": "Closing a window may discard unsaved work.",
+                }
+            return {
+                "allowed": True,
+                "requires_approval": False,
+                "risk_level": "safe",
+                "category": "safe_window_action",
+                "reason": f"Safe window action '{act or 'minimize'}'.",
+            }
+
+        # 6. App launching
+        if tname == "launch_app":
+            app_name = str(args.get("app") or "").strip().lower()
+            if any(d in app_name for d in self._GUI_DESTRUCTIVE_APPS):
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "high_risk",
+                    "category": "system_settings",
+                    "reason": f"Launching terminal/system utility '{args.get('app')}' requires confirmation.",
+                }
+            return {
+                "allowed": True,
+                "requires_approval": False,
+                "risk_level": "safe",
+                "category": "safe_launch",
+                "reason": f"Launching benign application '{args.get('app', '')}'.",
+            }
+
+        # 7. Clicking UI elements / coordinates
+        if tname in ("click_ui_element", "mouse_click"):
+            if "password" in node_role or self._GUI_PASSWORD_RE.search(combined_label):
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "high_risk",
+                    "category": "password_entry",
+                    "reason": f"Interacting with password field '{node_name or 'password'}' requires confirmation.",
+                }
+            m_destr = self._GUI_DESTRUCTIVE_LABEL_RE.search(combined_label)
+            if m_destr:
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "destructive",
+                    "category": "destructive_label",
+                    "reason": f"Destructive/irreversible action '{node_name or m_destr.group(1)}' requires confirmation.",
+                }
+            if self._GUI_SYSTEM_SETTINGS_WIN_RE.search(win_ctx) and self._GUI_SYSTEM_RISKY_LABEL_RE.search(combined_label):
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "high_risk",
+                    "category": "system_settings",
+                    "reason": f"System-sensitive setting '{node_name or combined_label}' in '{win_title or win_class}' requires confirmation.",
+                }
+            return {
+                "allowed": True,
+                "requires_approval": False,
+                "risk_level": "safe",
+                "category": "safe_click",
+                "reason": f"Non-destructive click on '{node_name or 'target'}'.",
+            }
+
+        # Default fallback for other tools
+        act_pol = self.validate_action(tname, [])
+        if act_pol.get("requires_approval"):
+            return {
+                "allowed": True,
+                "requires_approval": True,
+                "risk_level": "high_risk",
+                "category": "system_mutation",
+                "reason": f"Tool '{tname}' requires confirmation.",
+            }
+        return {
+            "allowed": True,
+            "requires_approval": False,
+            "risk_level": "safe",
+            "category": "safe_other",
+            "reason": f"Auto-safe operation '{tname}'.",
         }

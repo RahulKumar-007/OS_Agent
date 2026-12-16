@@ -91,7 +91,7 @@ function fmtTime() {
     const res = await origFetch(input, init);
     if (isApiCall && res.status === 401 && !tokenPromptShown && !window.aegisDesktop?.isNative) {
       tokenPromptShown = true;
-      const entered = window.prompt("AEGIS API authentication is enabled. Paste the session token from your backend terminal:");
+      const entered = window.prompt("NetRunner API authentication is enabled. Paste the session token from your backend terminal:");
       if (entered && entered.trim()) {
         window.__aegisToken = entered.trim();
         sessionStorage.setItem("aegis_token", window.__aegisToken);
@@ -136,7 +136,7 @@ document.addEventListener("alpine:init", () => {
     busy: false,
     conversationId: null,
     activeTaskId: null,
-    executionMode: "auto", // "auto" | "plan" | "react"
+    executionMode: "auto", // "auto" | "plan" | "react" | "gui"
     promptHistory: [],
     promptHistIdx: -1,
     _streamingMsgIdx: -1,
@@ -149,6 +149,36 @@ document.addEventListener("alpine:init", () => {
 
     init() {
       this.connectWs();
+      this._initSharedModeSync();
+    },
+
+    _initSharedModeSync() {
+      const execEl = document.getElementById("executionMode");
+      const applyMode = (mode) => {
+        if (!mode || typeof mode !== "string") return;
+        const store = Alpine.store("chat") || this;
+        if (store.executionMode !== mode) {
+          store.executionMode = mode;
+        }
+        if (execEl && execEl.value !== mode) {
+          execEl.value = mode;
+        }
+      };
+      if (execEl && !execEl.dataset.syncBound) {
+        execEl.dataset.syncBound = "1";
+        execEl.addEventListener("change", (e) => {
+          const val = e.target.value;
+          const store = Alpine.store("chat") || this;
+          store.executionMode = val;
+          window.aegisDesktop?.syncSharedState?.({ executionMode: val });
+        });
+      }
+      window.aegisDesktop?.getSharedState?.().then((st) => {
+        if (st?.executionMode) applyMode(st.executionMode);
+      }).catch(() => {});
+      window.aegisDesktop?.onSharedState?.((st) => {
+        if (st?.executionMode) applyMode(st.executionMode);
+      });
     },
 
     async connectWs() {
@@ -188,6 +218,38 @@ document.addEventListener("alpine:init", () => {
             this.executing = true;
             this.liveSteps = [];
             setAiState("executing");
+            if (msg.is_gui) {
+              window.aegisDesktop?.setGuiControlActive?.(true);
+            }
+          } else if (msg.type === "overlay_status") {
+            if (msg.active) {
+              window.aegisDesktop?.setGuiControlActive?.(true);
+            }
+          } else if (msg.type === "paused") {
+            setAiState("idle");
+            showToast("Execution paused", "info");
+          } else if (msg.type === "resumed") {
+            setAiState("executing");
+            showToast("Execution resumed", "info");
+          } else if (msg.type === "redirected") {
+            setAiState("executing");
+            if (msg.origin !== "main" && msg.message) {
+              this.messages.push({ kind: "user", text: `↪ ${msg.message}`, ts: fmtTime() });
+            }
+            if (this.thinking) {
+              this.thinking.statusText = `Redirected: ${msg.message || ""}`;
+            }
+            showToast(`Redirected: ${msg.message || ""}`, "info");
+          } else if (msg.type === "user_takeover") {
+            this.thinking = null;
+            this.executing = false;
+            this.busy = false;
+            this.activeTaskId = null;
+            this._streamingMsgIdx = -1;
+            this._takeoverNotified = true;
+            setAiState("idle");
+            window.aegisDesktop?.setGuiControlActive?.(false);
+            this.messages.push({ kind: "agent", text: "✋ User took over control.", ts: fmtTime() });
           } else if (msg.type === "task_notification") {
             showToast(`${msg.title || "Task"}: ${msg.summary || ""}`, msg.status === "failed" ? "error" : "success");
           } else if (msg.type === "status" && this.thinking && !this.thinking.done) {
@@ -216,9 +278,12 @@ document.addEventListener("alpine:init", () => {
             }
             this._streamingMsgIdx = -1;
             setAiState("idle");
+            window.aegisDesktop?.setGuiControlActive?.(false);
             loadSystemStatus();
           } else if (msg.type === "plan") {
             const elapsed = this._thinkStartedAt ? ((Date.now() - this._thinkStartedAt) / 1000).toFixed(1) : "0.8";
+            this.executing = false;
+            this.liveSteps = [];
             this.conversationId = msg.conversation_id || this.conversationId;
             this.thinking = { done: true, steps: msg.plan?.steps || [], duration: elapsed, streamPreview: "", statusText: "Plan ready" };
             this._finishPlan(msg.plan, msg.task_id, msg.auto_approved);
@@ -229,6 +294,7 @@ document.addEventListener("alpine:init", () => {
             this.busy = false;
             this.activeTaskId = null;
             this.liveSteps = [];
+            window.aegisDesktop?.setGuiControlActive?.(false);
             this.messages.push({ kind: "report", report: msg.report, rawOpen: false, ts: fmtTime() });
             setAiState("speaking");
             setTimeout(() => setAiState("idle"), 1600);
@@ -240,8 +306,20 @@ document.addEventListener("alpine:init", () => {
             this.activeTaskId = null;
             this._streamingMsgIdx = -1;
             setAiState("idle");
-            this.messages.push({ kind: "agent", text: "⏹️ Request cancelled.", ts: fmtTime() });
+            window.aegisDesktop?.setGuiControlActive?.(false);
+            const skipDup = Boolean(msg.user_takeover && this._takeoverNotified);
+            this._takeoverNotified = false;
+            if (!skipDup) {
+              this.messages.push({ kind: "agent", text: msg.user_takeover ? "✋ Agent yielded control." : "⏹️ Request cancelled.", ts: fmtTime() });
+            }
           } else if (msg.type === "rejected") {
+            this.thinking = null;
+            this.executing = false;
+            this.busy = false;
+            this.activeTaskId = null;
+            this._streamingMsgIdx = -1;
+            setAiState("idle");
+            window.aegisDesktop?.setGuiControlActive?.(false);
             this.messages.push({
               kind: "agent",
               text: "❌ Plan rejected. Let me know if you want to try something different.",
@@ -255,6 +333,7 @@ document.addEventListener("alpine:init", () => {
             this.activeTaskId = null;
             this._streamingMsgIdx = -1;
             setAiState("idle");
+            window.aegisDesktop?.setGuiControlActive?.(false);
             this.messages.push({
               kind: "agent",
               text: `❌ Error: ${msg.message || "Request failed"}`,
@@ -303,7 +382,31 @@ document.addEventListener("alpine:init", () => {
       const el = this.inputEl;
       if (!el) return;
       const message = el.value.trim();
-      if (!message || this.busy) return;
+      if (!message) return;
+
+      // Mid-run typed redirection when a task is actively running over WebSocket
+      if (this.busy && this.activeTaskId && this._ws && this._ws.readyState === WebSocket.OPEN) {
+        this.promptHistory.push(message);
+        this.promptHistIdx = this.promptHistory.length;
+        el.value = "";
+        this.resizeInput(el);
+        this.messages.push({ kind: "user", text: `↪ ${message}`, ts: fmtTime() });
+        if (this.thinking) {
+          this.thinking.statusText = `Redirecting: ${message}`;
+        }
+        this._ws.send(JSON.stringify({
+          type: "redirect",
+          task_id: this.activeTaskId,
+          message,
+          conversation_id: this.conversationId,
+          mode: this.executionMode || "auto",
+          permission_mode: permissionMode || "ask_each",
+          origin: "main",
+        }));
+        return;
+      }
+
+      if (this.busy) return;
       this.promptHistory.push(message);
       this.promptHistIdx = this.promptHistory.length;
       el.value = "";
@@ -359,12 +462,20 @@ document.addEventListener("alpine:init", () => {
           const data = await res.json();
           const elapsed = ((Date.now() - this._thinkStartedAt) / 1000).toFixed(1);
           this.conversationId = data.conversation_id || this.conversationId;
-          if (data.mode === "chat") {
+          if (data.mode === "chat" || (data.mode === "gui" && data.status !== "awaiting_approval")) {
             this.thinking = null;
+            this.executing = false;
             this.busy = false;
             this.activeTaskId = null;
-            this.messages.push({ kind: "agent", text: data.reply || "", ts: fmtTime() });
+            if (data.status === "cancelled") {
+              this.messages.push({ kind: "agent", text: "⏹️ Request cancelled.", ts: fmtTime() });
+            } else if (data.report && Array.isArray(data.report.steps) && data.report.steps.length > 0) {
+              this.messages.push({ kind: "report", report: data.report, rawOpen: false, ts: fmtTime() });
+            } else {
+              this.messages.push({ kind: "agent", text: data.reply || "", ts: fmtTime() });
+            }
             setAiState("idle");
+            window.aegisDesktop?.setGuiControlActive?.(false);
             loadSystemStatus();
             return;
           }
@@ -427,6 +538,18 @@ document.addEventListener("alpine:init", () => {
           return;
         }
         const data = await res.json();
+        if (data.status === "awaiting_approval" && data.plan) {
+          this.activeTaskId = data.task_id || taskId;
+          this._finishPlan(data.plan, data.task_id || taskId, false);
+          return;
+        }
+        if (data.status === "cancelled") {
+          this.activeTaskId = null;
+          this.messages.push({ kind: "agent", text: "⏹️ Request cancelled.", ts: fmtTime() });
+          setAiState("idle");
+          return;
+        }
+        this.activeTaskId = null;
         this.messages.push({ kind: "report", report: data.report, rawOpen: false, ts: fmtTime() });
         setAiState("speaking");
         setTimeout(() => setAiState("idle"), 1600);

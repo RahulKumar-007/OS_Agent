@@ -339,8 +339,6 @@ class SearchByContentTool(Tool):
     }
 
     async def execute(self, args: Dict) -> ToolResult:
-        import subprocess
-
         path = os.path.expanduser(args.get("path", "~"))
         query = args.get("content_query", "")
         extensions_str = args.get("extensions", "")

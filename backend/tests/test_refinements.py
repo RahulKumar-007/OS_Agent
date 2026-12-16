@@ -10,7 +10,6 @@ except ImportError:
     raise unittest.SkipTest("pytest is not installed")
 
 import os
-import asyncio
 from permissions.policy import PolicyEngine
 from cache.cache import TTLCache
 from llm.client import LLMClient

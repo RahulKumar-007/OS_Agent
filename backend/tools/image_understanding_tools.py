@@ -4,9 +4,9 @@ AI-powered image analysis: describe, OCR, object detection, similarity search.
 """
 
 import base64
-import json
+import logging
 import os
-from typing import Dict, List
+from typing import Dict
 
 from tools.base import Tool, ToolResult
 
@@ -15,7 +15,6 @@ HAS_PIL = False
 HAS_TESSERACT = False
 
 try:
-    import PIL
     from PIL import Image
 
     HAS_PIL = True
@@ -30,6 +29,8 @@ except ImportError:
     pass
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp", ".webp", ".gif"}
+
+logger = logging.getLogger(__name__)
 
 
 def image_to_base64(image_path: str, max_size: int = 800) -> str:
@@ -531,7 +532,8 @@ class SearchImagesByDescriptionTool(Tool):
                     img = Image.open(img_path)
                     text = pytesseract.image_to_string(img)
                     metadata["ocr_text"] = text.strip()[:500]  # Keep first 500 chars
-                except:
+                except Exception as e:
+                    logger.warning("OCR failed for %s: %s", img_path, e)
                     metadata["ocr_text"] = ""
             else:
                 metadata["ocr_text"] = ""

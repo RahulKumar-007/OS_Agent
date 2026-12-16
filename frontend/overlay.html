@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NetRunner Screen Overlay</title>
+    <link rel="stylesheet" href="/overlay.css?v=20261216" />
+    <script src="/shared-client.js?v=20261216"></script>
+</head>
+<body>
+    <div id="overlayRoot" class="overlay-root">
+        <div id="overlayFrame" class="overlay-frame"></div>
+
+        <!-- Subtle top status HUD pill -->
+        <div id="hudPill" class="hud-pill hidden">
+            <span id="hudDot" class="hud-dot"></span>
+            <span id="hudState" class="hud-state">ACTIVE</span>
+            <span id="hudMsg" class="hud-msg">Controlling desktop…</span>
+            <span id="hudSpeed" class="hud-speed">fast</span>
+            <span class="hud-kbd">Ctrl+Shift+X Stop</span>
+        </div>
+
+        <!-- Target highlight ring/box -->
+        <div id="targetBox" class="target-box hidden">
+            <span class="corner tl"></span>
+            <span class="corner tr"></span>
+            <span class="corner bl"></span>
+            <span class="corner br"></span>
+            <span id="targetLabel" class="target-label"></span>
+        </div>
+
+        <!-- Synthetic cursor trail + reticle -->
+        <canvas id="trailCanvas" class="trail-canvas"></canvas>
+        <div id="cursorReticle" class="cursor-reticle hidden">
+            <span class="reticle-outer"></span>
+            <span class="reticle-inner"></span>
+            <span id="clickRipple" class="click-ripple"></span>
+        </div>
+    </div>
+    <script src="/overlay.js?v=20261216"></script>
+</body>
+</html>

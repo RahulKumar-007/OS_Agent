@@ -4,7 +4,6 @@ from audit_report.md.
 """
 import asyncio
 import io
-import json
 import os
 import shutil
 import sys
@@ -21,7 +20,6 @@ kb_module = sys.modules["knowledge.kb"]
 import scheduler.scheduler as sched_module
 from agent.executor import Executor
 from agent.planner import Planner
-from agent.synthesizer import Synthesizer
 from auth import get_api_token
 from llm.client import LLMClient
 from memory.memory_store import MemoryStore

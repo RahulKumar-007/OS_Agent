@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AEGIS Companion</title>
-    <link rel="stylesheet" href="/companion.css?v=20261206" />
+    <title>NetRunner Companion</title>
+    <link rel="stylesheet" href="/companion.css?v=20261216" />
     <script src="/shared-client.js?v=20261206"></script>
 </head>
 <body class="state-pill anchor-bottom">
@@ -12,10 +12,10 @@
 
         <!-- ── STATE 1: MINIMIZED FLOATING ORB ── -->
         <div id="orbView" class="orb-view" title="Tap to expand · Drag to move · Right-click for menu">
-            <button id="orbButton" class="orb-core state-idle" aria-label="AEGIS Companion Orb">
+            <button id="orbButton" class="orb-core state-idle" aria-label="NetRunner Companion Orb">
                 <span class="orb-ring"></span>
                 <span class="orb-level-ring" id="orbLevelRing"></span>
-                <img src="/assets/aegis.svg" alt="AEGIS" class="orb-logo" />
+                <img src="/assets/aegis.svg" alt="NetRunner" class="orb-logo" />
                 <span id="orbBadge" class="orb-badge hidden">1</span>
             </button>
         </div>
@@ -30,18 +30,41 @@
                 </div>
                 <div class="drawer-actions">
                     <button id="drawerNewBtn" class="c-icon-btn" title="New Thread">+</button>
-                    <button id="drawerRestoreBtn" class="c-icon-btn" title="Open in Full AEGIS">↗</button>
+                    <button id="drawerRestoreBtn" class="c-icon-btn" title="Open in Full NetRunner">↗</button>
                     <button id="drawerCloseBtn" class="c-icon-btn" title="Collapse">▾</button>
                 </div>
             </header>
 
             <div id="drawerMessages" class="drawer-messages"></div>
 
+            <div id="drawerExecBar" class="exec-control-bar hidden">
+                <span class="exec-control-label">LIVE CONTROL</span>
+                <div class="exec-control-btns">
+                    <button type="button" id="drawerPauseBtn" class="d-btn">⏸ Pause</button>
+                    <button type="button" id="drawerStopBtn" class="d-btn danger">⏹ Stop</button>
+                    <button type="button" id="drawerTakeoverBtn" class="d-btn primary">✋ Take Over</button>
+                </div>
+            </div>
+
+            <div class="drawer-mode-bar">
+                <select id="drawerExecMode" class="d-mode-select" title="Execution mode">
+                    <option value="auto">Auto</option>
+                    <option value="plan">Plan</option>
+                    <option value="react">ReAct</option>
+                    <option value="gui">GUI (Skydive)</option>
+                </select>
+                <select id="drawerPermMode" class="d-mode-select" title="Approval policy">
+                    <option value="ask_each">Ask each</option>
+                    <option value="allow_safe">Auto safe</option>
+                    <option value="allow_session">Auto all</option>
+                </select>
+            </div>
+
             <form id="drawerForm" class="drawer-composer">
                 <button type="button" id="drawerMicBtn" class="c-mic-btn" title="Talk">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
                 </button>
-                <input id="drawerInput" type="text" placeholder="Type or speak to AEGIS…" autocomplete="off" />
+                <input id="drawerInput" type="text" placeholder="Type or speak to NetRunner…" autocomplete="off" />
                 <button type="submit" class="c-send-btn" title="Send">➤</button>
             </form>
         </section>
@@ -68,24 +91,32 @@
 
             <div id="pillCenter" class="pill-center" title="Tap to view active thread · Drag to move">
                 <div class="pill-status-row">
-                    <span id="pillStatusLabel" class="pill-status-label">AEGIS READY</span>
+                    <span id="pillStatusLabel" class="pill-status-label">NETRUNNER READY</span>
                     <span id="pillWakeTag" class="pill-wake-tag"></span>
                 </div>
                 <div id="pillSubtext" class="pill-subtext">Tap to view thread or speak wake word…</div>
             </div>
 
             <div class="pill-controls">
+                <div id="pillExecControls" class="pill-exec-controls hidden">
+                    <button id="pillPauseBtn" class="c-icon-btn" title="Pause / Resume">⏸</button>
+                    <button id="pillStopBtn" class="c-icon-btn exec-stop" title="Stop (Ctrl+Shift+X)">⏹</button>
+                    <button id="pillTakeoverBtn" class="c-icon-btn exec-takeover" title="Take Over Control">✋</button>
+                </div>
                 <button id="pillMicBtn" class="c-icon-btn" title="Push to Talk (Ctrl+Shift+Space)">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
                 </button>
                 <button id="pillMuteBtn" class="c-icon-btn" title="Mute / Unmute Voice">🔊</button>
                 <button id="pillThreadBtn" class="c-icon-btn" title="View Active Thread">💬</button>
                 <button id="pillMinBtn" class="c-icon-btn" title="Minimize to Orb">−</button>
-                <button id="pillRestoreBtn" class="c-icon-btn" title="Restore Full AEGIS">↗</button>
+                <button id="pillRestoreBtn" class="c-icon-btn" title="Restore Full NetRunner">↗</button>
             </div>
         </div>
 
     </div>
+    <script src="/assets/js/companion/ui-state.js?v=20261206"></script>
+    <script src="/assets/js/companion/voice.js?v=20261206"></script>
+    <script src="/assets/js/companion/drawer.js?v=20261206"></script>
     <script src="/companion.js?v=20261206"></script>
 </body>
 </html>

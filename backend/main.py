@@ -46,6 +46,7 @@ from tools.terminal_tools import ALL_TERMINAL_TOOLS
 from tools.web_tools import ALL_WEB_TOOLS
 # Phase 2 tools
 from tools.desktop_tools import ALL_DESKTOP_TOOLS
+from tools.gui_tools import ALL_GUI_TOOLS
 from tools.plugin_tools import ALL_PLUGIN_TOOLS
 from tools.scheduler_tools import ALL_SCHEDULER_TOOLS
 # Phase 3 tools
@@ -55,8 +56,9 @@ from indexing.index_store import IndexStore
 from indexing.indexer import IndexerService
 # Phase 2 services
 from scheduler.scheduler import scheduler_service
-from knowledge.kb import init_kb_db, kb
-from cache.cache import metadata_cache, search_cache
+from knowledge.kb import init_kb_db
+from desktop.atspi_bridge import close_atspi_bridge
+from desktop.x11_input import CURSOR_SPEEDS, set_default_cursor_speed
 
 # ─── Configuration ──────────────────────────────────────
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.yaml")
@@ -73,7 +75,7 @@ def load_config():
 async def lifespan(app: FastAPI):
     """Application startup/shutdown lifecycle."""
     # ── Startup ──
-    print("🚀 Starting AEGIS (Autonomous OS Intelligence)...")
+    print("🚀 Starting NetRunner (Autonomous OS Intelligence)...")
     if is_auth_enabled():
         port = config.get("server", {}).get("port", 8000)
         host = config.get("server", {}).get("host", "127.0.0.1")
@@ -103,6 +105,7 @@ async def lifespan(app: FastAPI):
         + ALL_WEB_TOOLS
         # Phase 2
         + ALL_DESKTOP_TOOLS
+        + ALL_GUI_TOOLS
         + ALL_PLUGIN_TOOLS
         + ALL_SCHEDULER_TOOLS
         # Phase 3: Voice & Audio Intelligence
@@ -125,7 +128,10 @@ async def lifespan(app: FastAPI):
     llm_client = LLMClient(config_path=CONFIG_PATH)
     saved_llm = await get_setting("llm_config")
     if isinstance(saved_llm, dict) and saved_llm:
-        llm_client.update_config(**{k: v for k, v in saved_llm.items() if v is not None})
+        llm_client.update_config(**{
+            k: v for k, v in saved_llm.items()
+            if v is not None or k in ("fast_model", "vision_model")
+        })
     print(f"✅ LLM client ready ({llm_client.provider}: {llm_client.model})")
 
     # Inject LLM client into tools that need it
@@ -153,6 +159,16 @@ async def lifespan(app: FastAPI):
         tool = registry.get(tool_name)
         if tool:
             tool.llm_client = llm_client
+
+    # Selective vision UI locator tool
+    vision_tool = registry.get("vision_locate")
+    if vision_tool:
+        vision_tool.llm_client = llm_client
+
+    # Restore Skydive desktop settings
+    saved_desktop = await get_setting("desktop_settings")
+    if isinstance(saved_desktop, dict) and saved_desktop.get("cursor_speed") in CURSOR_SPEEDS:
+        set_default_cursor_speed(saved_desktop["cursor_speed"])
 
     # Initialize policy engine (and apply DB overrides if saved from UI)
     policy_engine = PolicyEngine(config_path=CONFIG_PATH)
@@ -231,6 +247,7 @@ async def lifespan(app: FastAPI):
 
     # ── Shutdown ──
     scheduler_service.stop()
+    close_atspi_bridge()
     indexer.cancel_build()
     indexer.stop_watching()
     await index_store.close()
@@ -291,6 +308,7 @@ app.include_router(router)
 
 # Serve frontend assets directly so the desktop app runs from a single server
 FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontend"))
+_NO_CACHE_HEADERS = {"Cache-Control": "no-store, max-age=0"}
 if os.path.isdir(FRONTEND_DIR):
     for sub in ("vendor", "assets"):
         sub_dir = os.path.join(FRONTEND_DIR, sub)
@@ -299,35 +317,47 @@ if os.path.isdir(FRONTEND_DIR):
 
     @app.get("/")
     async def serve_index():
-        return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+        return FileResponse(os.path.join(FRONTEND_DIR, "index.html"), headers=_NO_CACHE_HEADERS)
 
     @app.get("/styles.css")
     async def serve_styles():
-        return FileResponse(os.path.join(FRONTEND_DIR, "styles.css"), media_type="text/css")
+        return FileResponse(os.path.join(FRONTEND_DIR, "styles.css"), media_type="text/css", headers=_NO_CACHE_HEADERS)
 
     @app.get("/app.js")
     async def serve_app_js():
-        return FileResponse(os.path.join(FRONTEND_DIR, "app.js"), media_type="application/javascript")
+        return FileResponse(os.path.join(FRONTEND_DIR, "app.js"), media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
     @app.get("/alpine-components.js")
     async def serve_alpine_js():
-        return FileResponse(os.path.join(FRONTEND_DIR, "alpine-components.js"), media_type="application/javascript")
+        return FileResponse(os.path.join(FRONTEND_DIR, "alpine-components.js"), media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
     @app.get("/shared-client.js")
     async def serve_shared_client_js():
-        return FileResponse(os.path.join(FRONTEND_DIR, "shared-client.js"), media_type="application/javascript")
+        return FileResponse(os.path.join(FRONTEND_DIR, "shared-client.js"), media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
     @app.get("/companion.html")
     async def serve_companion_html():
-        return FileResponse(os.path.join(FRONTEND_DIR, "companion.html"))
+        return FileResponse(os.path.join(FRONTEND_DIR, "companion.html"), headers=_NO_CACHE_HEADERS)
 
     @app.get("/companion.css")
     async def serve_companion_css():
-        return FileResponse(os.path.join(FRONTEND_DIR, "companion.css"), media_type="text/css")
+        return FileResponse(os.path.join(FRONTEND_DIR, "companion.css"), media_type="text/css", headers=_NO_CACHE_HEADERS)
 
     @app.get("/companion.js")
     async def serve_companion_js():
-        return FileResponse(os.path.join(FRONTEND_DIR, "companion.js"), media_type="application/javascript")
+        return FileResponse(os.path.join(FRONTEND_DIR, "companion.js"), media_type="application/javascript", headers=_NO_CACHE_HEADERS)
+
+    @app.get("/overlay.html")
+    async def serve_overlay_html():
+        return FileResponse(os.path.join(FRONTEND_DIR, "overlay.html"), headers=_NO_CACHE_HEADERS)
+
+    @app.get("/overlay.css")
+    async def serve_overlay_css():
+        return FileResponse(os.path.join(FRONTEND_DIR, "overlay.css"), media_type="text/css", headers=_NO_CACHE_HEADERS)
+
+    @app.get("/overlay.js")
+    async def serve_overlay_js():
+        return FileResponse(os.path.join(FRONTEND_DIR, "overlay.js"), media_type="application/javascript", headers=_NO_CACHE_HEADERS)
 
 
 # Global Exception Handler (RFC 7807 problem details format)
@@ -348,7 +378,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 # ─── Health check ───────────────────────────────────────
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "service": "Local Filesystem Agent (AEGIS)"}
+    return {"status": "healthy", "service": "Local Filesystem Agent (NetRunner)"}
 
 
 if __name__ == "__main__":

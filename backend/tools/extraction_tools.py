@@ -5,10 +5,9 @@ Extracts text from: PDF, DOCX, XLSX, PPTX, images (OCR), text/code files.
 import asyncio
 import os
 import subprocess
-import tempfile
 import re
 from datetime import datetime
-from typing import Dict, Optional
+from typing import Dict
 from tools.base import Tool, ToolResult
 from tools.common import format_size as _format_size
 

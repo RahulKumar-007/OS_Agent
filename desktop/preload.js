@@ -35,6 +35,23 @@ contextBridge.exposeInMainWorld("aegisDesktop", {
     ipcRenderer.on("aegis:companionEvent", handler);
     return () => ipcRenderer.removeListener("aegis:companionEvent", handler);
   },
+
+  // Skydive Overlay & GUI Control APIs
+  showOverlay: () => ipcRenderer.send("aegis:overlayShow"),
+  hideOverlay: () => ipcRenderer.send("aegis:overlayHide"),
+  getOverlayBounds: () => ipcRenderer.invoke("aegis:overlayGetBounds"),
+  setGuiControlActive: (active) => ipcRenderer.send("aegis:setGuiControlActive", Boolean(active)),
+  abortDesktopAgent: (reason) => ipcRenderer.invoke("aegis:abortDesktopAgent", reason || "ui_stop"),
+  onOverlayBounds: (cb) => {
+    const handler = (_ev, bounds) => cb(bounds);
+    ipcRenderer.on("aegis:overlayBounds", handler);
+    return () => ipcRenderer.removeListener("aegis:overlayBounds", handler);
+  },
+  onOverlayEvent: (cb) => {
+    const handler = (_ev, evt) => cb(evt);
+    ipcRenderer.on("aegis:overlayEvent", handler);
+    return () => ipcRenderer.removeListener("aegis:overlayEvent", handler);
+  },
 });
 
 window.addEventListener("DOMContentLoaded", () => {

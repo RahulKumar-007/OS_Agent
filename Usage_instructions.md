@@ -1,16 +1,16 @@
-# 🚀 AEGIS Usage Instructions
+# 🚀 NetRunner Usage Instructions
 
 ## 1. Run Setup
 ```bash
 chmod +x setup.sh && ./setup.sh
 ```
 
-## 2. Launch AEGIS Desktop App (Recommended)
+## 2. Launch NetRunner Desktop App (Recommended)
 ```bash
 ./launch.sh
 # or: python3 desktop_app.py
 ```
-This automatically starts the FastAPI backend and opens AEGIS as a native desktop application window (no browser needed).
+This automatically starts the FastAPI backend and opens NetRunner as a native desktop application window (no browser needed).
 
 ## 3. Manual Backend / Headless Mode (Optional)
 ```bash

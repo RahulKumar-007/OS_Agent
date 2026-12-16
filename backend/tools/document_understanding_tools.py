@@ -4,8 +4,7 @@ LLM-powered document analysis: summarize, explain, extract tables, compare, find
 """
 
 import os
-import re
-from typing import Dict, List, Optional
+from typing import Dict
 
 from tools.base import Tool, ToolResult
 from tools.extraction_tools import extract_text_from_file

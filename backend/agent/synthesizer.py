@@ -9,11 +9,11 @@ This is critical because:
 3. Generates natural language summaries alongside structured data
 """
 import json
-from typing import Dict, Optional
+from typing import Dict
 from llm.client import LLMClient
 
 
-SYNTHESIZER_PROMPT = """You are a results post-processor for AEGIS, a local OS intelligence assistant.
+SYNTHESIZER_PROMPT = """You are a results post-processor for NetRunner, a local OS intelligence assistant.
 
 You receive the user's ORIGINAL request and RAW tool output.
 Your job: FILTER and SUMMARIZE the results to match what the user actually asked for.

@@ -12,7 +12,7 @@ from tools.base import RISK_READ_ONLY, RISK_WRITE_REVERSIBLE, Tool, ToolResult
 
 class KBCreateNoteTool(Tool):
     name = "kb_create_note"
-    description = "Create a new Markdown note in the AEGIS Knowledge Base."
+    description = "Create a new Markdown note in the NetRunner Knowledge Base."
     domain = "knowledge"
     risk_tier = RISK_WRITE_REVERSIBLE
     parameters_schema = {
@@ -46,7 +46,7 @@ class KBCreateNoteTool(Tool):
 
 class KBSearchNotesTool(Tool):
     name = "kb_search_notes"
-    description = "Full-text search across notes in the AEGIS Knowledge Base."
+    description = "Full-text search across notes in the NetRunner Knowledge Base."
     domain = "knowledge"
     risk_tier = RISK_READ_ONLY
     parameters_schema = {
@@ -152,7 +152,7 @@ class KBUpdateNoteTool(Tool):
 
 class KBDeleteNoteTool(Tool):
     name = "kb_delete_note"
-    description = "Delete a note from the AEGIS Knowledge Base by ID."
+    description = "Delete a note from the NetRunner Knowledge Base by ID."
     domain = "knowledge"
     risk_tier = RISK_WRITE_REVERSIBLE
     parameters_schema = {
@@ -184,7 +184,7 @@ class _MemoryToolBase(Tool):
 
 class MemorySetTool(_MemoryToolBase):
     name = "memory_set"
-    description = "Store or update a persistent fact or user preference in AEGIS memory."
+    description = "Store or update a persistent fact or user preference in NetRunner memory."
     risk_tier = RISK_WRITE_REVERSIBLE
     parameters_schema = {
         "key": "Memory key (e.g. 'staging_ip', 'preferred_editor')",

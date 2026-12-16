@@ -4,14 +4,16 @@ Interactive sessions, history, process management.
 """
 
 import asyncio
+import logging
 import os
 import signal
-import subprocess
 from typing import Dict, List
 
 import psutil
 
 from tools.base import Tool, ToolResult
+
+logger = logging.getLogger(__name__)
 
 
 class TerminalSessionTool(Tool):
@@ -92,7 +94,8 @@ class TerminalHistoryTool(Tool):
                         lines = f.readlines()
                         history.extend([l.strip() for l in lines if l.strip()])
                     break
-                except:
+                except OSError as e:
+                    logger.warning("Failed to read history file %s: %s", hfile, e)
                     continue
 
         if not history:

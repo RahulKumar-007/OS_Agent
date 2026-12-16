@@ -184,7 +184,7 @@ class TestCompanionVoice(unittest.TestCase):
 
         r_html = client.get("/companion.html")
         self.assertEqual(r_html.status_code, 200)
-        self.assertIn("AEGIS Companion", r_html.text)
+        self.assertIn("NetRunner Companion", r_html.text)
 
         r_js = client.get("/shared-client.js")
         self.assertEqual(r_js.status_code, 200)

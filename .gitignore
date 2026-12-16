@@ -23,6 +23,7 @@ dist/
 build/
 out/
 target/
+rust/target/
 bin/
 obj/
 
@@ -31,6 +32,9 @@ obj/
 .temp/
 tmp/
 *.cache
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
 
 # IDEs
 .vscode/
@@ -100,3 +104,10 @@ test-results/
 
 # Databases and App Data
 backend/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.bak
+*.orig

@@ -1,15 +1,22 @@
+/* ═══════════════════════════════════════════════════════════════
+   NETRUNNER COMPANION — Skydive Floating-Glass Pill & Drawer
+   ═══════════════════════════════════════════════════════════════ */
+
 :root {
-  --c-bg: rgba(13, 17, 26, 0.90);
-  --c-bg-solid: #0f1420;
-  --c-surface: rgba(255, 255, 255, 0.05);
-  --c-border: rgba(148, 163, 184, 0.22);
-  --c-text: #f1f5f9;
-  --c-muted: #94a3b8;
+  --c-bg: rgba(10, 13, 20, 0.86);
+  --c-bg-solid: #0a0d14;
+  --c-surface: rgba(255, 255, 255, 0.045);
+  --c-border: rgba(255, 255, 255, 0.10);
+  --c-border-strong: rgba(255, 255, 255, 0.18);
+  --c-highlight: rgba(255, 255, 255, 0.07);
+  --c-text: #f3f5f9;
+  --c-muted: #8b95a7;
   --c-accent: #6366f1;
-  --c-cyan: #22d3ee;
-  --c-green: #10b981;
-  --c-amber: #f59e0b;
-  --c-red: #ef4444;
+  --c-cyan: #38bdf8;
+  --c-green: #34d399;
+  --c-amber: #fbbf24;
+  --c-red: #f87171;
+  --c-ease: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 * {
@@ -24,9 +31,10 @@ html, body {
   height: 100%;
   background: transparent !important;
   overflow: hidden;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   color: var(--c-text);
   font-size: 13px;
+  -webkit-font-smoothing: antialiased;
 }
 
 .hidden {
@@ -40,7 +48,7 @@ html, body {
   flex-direction: column;
   justify-content: flex-end;
   align-items: stretch;
-  padding: 6px;
+  padding: 8px;
   gap: 8px;
 }
 
@@ -72,32 +80,36 @@ body.state-orb .alert-view {
   width: 54px;
   height: 54px;
   border-radius: 50%;
-  border: 1px solid rgba(129, 140, 248, 0.45);
-  background: radial-gradient(circle at 30% 30%, #1e293b, #090d16 85%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: radial-gradient(circle at 30% 25%, #1d2436, #070a10 85%);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 18px rgba(99, 102, 241, 0.28);
-  transition: transform 0.18s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 20px rgba(99, 102, 241, 0.22);
+  transition: transform 0.2s var(--c-ease), box-shadow 0.22s var(--c-ease), border-color 0.22s var(--c-ease);
+}
+.orb-core:hover, .pill-orb:hover {
+  transform: scale(1.04);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 .pill-orb {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   flex-shrink: 0;
 }
 
 .orb-logo {
-  width: 26px;
-  height: 26px;
+  width: 25px;
+  height: 25px;
   z-index: 2;
   pointer-events: none;
 }
 
 .pill-logo {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
   z-index: 2;
   pointer-events: none;
 }
@@ -106,7 +118,7 @@ body.state-orb .alert-view {
   position: absolute;
   inset: -4px;
   border-radius: 50%;
-  border: 2px solid transparent;
+  border: 1.5px solid transparent;
   pointer-events: none;
 }
 
@@ -114,23 +126,23 @@ body.state-orb .alert-view {
   position: absolute;
   inset: -6px;
   border-radius: 50%;
-  border: 2px solid rgba(34, 211, 238, 0);
+  border: 2px solid rgba(56, 189, 248, 0);
   transform: scale(1);
   pointer-events: none;
   transition: transform 0.06s linear;
 }
 
 .state-wake_armed {
-  border-color: rgba(34, 211, 238, 0.55);
-  box-shadow: 0 0 16px rgba(34, 211, 238, 0.25);
+  border-color: rgba(56, 189, 248, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 18px rgba(56, 189, 248, 0.22);
 }
 
 .state-listening {
   border-color: var(--c-green);
-  box-shadow: 0 0 22px rgba(16, 185, 129, 0.55);
+  box-shadow: 0 0 24px rgba(52, 211, 153, 0.45);
 }
 .state-listening .orb-ring {
-  border-color: rgba(16, 185, 129, 0.65);
+  border-color: rgba(52, 211, 153, 0.65);
   animation: pulseRing 1.3s ease-out infinite;
 }
 
@@ -140,12 +152,12 @@ body.state-orb .alert-view {
 .state-thinking .orb-ring, .state-executing .orb-ring {
   border-top-color: var(--c-cyan);
   border-right-color: var(--c-accent);
-  animation: spinRing 1s linear infinite;
+  animation: spinRing 0.9s linear infinite;
 }
 
 .state-speaking {
   border-color: #60a5fa;
-  box-shadow: 0 0 22px rgba(96, 165, 250, 0.6);
+  box-shadow: 0 0 24px rgba(96, 165, 250, 0.5);
 }
 .state-speaking .orb-ring {
   border-color: rgba(96, 165, 250, 0.65);
@@ -154,7 +166,7 @@ body.state-orb .alert-view {
 
 .state-alert {
   border-color: var(--c-amber);
-  box-shadow: 0 0 24px rgba(245, 158, 11, 0.6);
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.5);
 }
 
 .orb-badge {
@@ -166,7 +178,7 @@ body.state-orb .alert-view {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--c-amber);
-  color: #090d16;
+  color: #070a10;
   font-size: 10px;
   font-weight: 800;
   display: flex;
@@ -177,19 +189,22 @@ body.state-orb .alert-view {
 
 /* ── Active Voice Pill ── */
 .pill-view {
-  height: 66px;
-  padding: 8px 10px;
-  border-radius: 18px;
+  height: 64px;
+  padding: 8px 11px;
+  border-radius: 20px;
   background: var(--c-bg);
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(24px) saturate(150%);
   border: 1px solid var(--c-border);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  box-shadow: inset 0 1px 0 var(--c-highlight), 0 10px 28px rgba(0, 0, 0, 0.45);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   cursor: grab;
+  transition: border-color 0.2s var(--c-ease);
 }
-
+.pill-view:hover {
+  border-color: var(--c-border-strong);
+}
 .pill-view:active {
   cursor: grabbing;
 }
@@ -198,12 +213,13 @@ body.state-orb .alert-view {
   flex: 1;
   min-width: 0;
   cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 8px;
+  padding: 3px 6px;
+  border-radius: 10px;
+  transition: background 0.16s;
 }
 
 .pill-center:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.045);
 }
 
 .pill-status-row {
@@ -213,19 +229,20 @@ body.state-orb .alert-view {
 }
 
 .pill-status-label {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  letter-spacing: 0.06em;
-  color: #c7d2fe;
+  letter-spacing: 0.08em;
+  color: var(--c-text);
 }
 
 .pill-wake-tag {
-  font-size: 10px;
+  font-size: 9.5px;
+  font-weight: 600;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(34, 211, 238, 0.14);
+  background: rgba(56, 189, 248, 0.12);
   color: var(--c-cyan);
-  border: 1px solid rgba(34, 211, 238, 0.3);
+  border: 1px solid rgba(56, 189, 248, 0.28);
 }
 .pill-wake-tag:empty {
   display: none;
@@ -247,8 +264,8 @@ body.state-orb .alert-view {
 }
 
 .c-icon-btn {
-  width: 26px;
-  height: 26px;
+  width: 25px;
+  height: 25px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: rgba(255, 255, 255, 0.04);
@@ -258,47 +275,100 @@ body.state-orb .alert-view {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s ease;
+  transition: all 0.16s var(--c-ease);
 }
 
 .c-icon-btn:hover {
   color: var(--c-text);
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.10);
   border-color: var(--c-border);
 }
 
 .c-icon-btn.active {
   color: var(--c-green);
-  background: rgba(16, 185, 129, 0.16);
-  border-color: rgba(16, 185, 129, 0.4);
+  background: rgba(52, 211, 153, 0.15);
+  border-color: rgba(52, 211, 153, 0.38);
 }
 
 .c-icon-btn.muted {
   color: var(--c-red);
-  background: rgba(239, 68, 68, 0.14);
+  background: rgba(248, 113, 113, 0.14);
+}
+
+.pill-exec-controls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 5px;
+  margin-right: 2px;
+  border-right: 1px solid var(--c-border);
+}
+
+.c-icon-btn.exec-stop {
+  color: #fecaca;
+  background: rgba(248, 113, 113, 0.20);
+  border-color: rgba(248, 113, 113, 0.40);
+}
+.c-icon-btn.exec-stop:hover {
+  background: rgba(248, 113, 113, 0.35);
+  color: #ffffff;
+}
+
+.c-icon-btn.exec-takeover {
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+.c-icon-btn.exec-takeover:hover {
+  background: rgba(56, 189, 248, 0.28);
+  color: #ffffff;
+}
+
+.exec-control-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 11px;
+  background: rgba(56, 189, 248, 0.07);
+  border-top: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+.exec-control-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--c-cyan);
+}
+
+.exec-control-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 /* ── Active Thread Drawer ── */
 .drawer-view {
   flex: 1;
   min-height: 0;
-  border-radius: 16px;
+  border-radius: 18px;
   background: var(--c-bg);
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(26px) saturate(150%);
   border: 1px solid var(--c-border);
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+  box-shadow: inset 0 1px 0 var(--c-highlight), 0 14px 36px rgba(0, 0, 0, 0.52);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  animation: drawerReveal 0.2s var(--c-ease);
 }
 
 .drawer-header {
-  padding: 10px 12px;
+  padding: 10px 13px;
   border-bottom: 1px solid var(--c-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.025);
   cursor: grab;
 }
 
@@ -322,14 +392,17 @@ body.state-orb .alert-view {
 .drawer-title {
   font-weight: 600;
   font-size: 12.5px;
+  letter-spacing: -0.01em;
 }
 
 .drawer-sub {
-  font-size: 10px;
-  padding: 1px 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1.5px 7px;
   border-radius: 999px;
-  background: rgba(99, 102, 241, 0.16);
-  color: #a5b4fc;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--c-border);
+  color: var(--c-text);
 }
 
 .drawer-actions {
@@ -340,26 +413,26 @@ body.state-orb .alert-view {
 .drawer-messages {
   flex: 1;
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 11px 13px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   user-select: text;
 }
 
 .drawer-messages::-webkit-scrollbar {
-  width: 5px;
+  width: 4px;
 }
 .drawer-messages::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 999px;
 }
 
 .d-msg {
-  padding: 8px 10px;
-  border-radius: 10px;
+  padding: 8.5px 11px;
+  border-radius: 12px;
   font-size: 12.5px;
-  line-height: 1.45;
+  line-height: 1.48;
   word-break: break-word;
   user-select: text;
 }
@@ -367,8 +440,9 @@ body.state-orb .alert-view {
 .d-msg.user {
   align-self: flex-end;
   max-width: 86%;
-  background: rgba(99, 102, 241, 0.25);
-  border: 1px solid rgba(99, 102, 241, 0.4);
+  background: rgba(255, 255, 255, 0.085);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 13px 13px 4px 13px;
 }
 
 .d-msg.agent {
@@ -376,16 +450,18 @@ body.state-orb .alert-view {
   max-width: 92%;
   background: var(--c-surface);
   border: 1px solid var(--c-border);
+  border-radius: 13px 13px 13px 4px;
 }
 
 .d-msg.plan {
-  background: rgba(245, 158, 11, 0.08);
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(251, 191, 36, 0.07);
+  border: 1px solid rgba(251, 191, 36, 0.28);
 }
 
 .d-msg-head {
-  font-size: 10.5px;
-  font-weight: 700;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
   color: var(--c-muted);
   margin-bottom: 4px;
   display: flex;
@@ -407,89 +483,131 @@ body.state-orb .alert-view {
 }
 
 .d-btn {
-  padding: 4px 10px;
-  border-radius: 7px;
+  padding: 4.5px 10px;
+  border-radius: 8px;
   border: 1px solid var(--c-border);
   background: var(--c-surface);
   color: var(--c-text);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.d-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: var(--c-border-strong);
 }
 .d-btn.primary {
-  background: var(--c-accent);
-  border-color: var(--c-accent);
+  background: var(--c-text);
+  border-color: var(--c-text);
+  color: #070a10;
+}
+.d-btn.primary:hover {
+  background: #ffffff;
 }
 .d-btn.danger {
-  background: rgba(239, 68, 68, 0.22);
-  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(248, 113, 113, 0.18);
+  border-color: rgba(248, 113, 113, 0.42);
   color: #fecaca;
 }
 
-.drawer-composer {
-  padding: 8px 10px;
-  border-top: 1px solid var(--c-border);
+.drawer-mode-bar {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: rgba(9, 12, 20, 0.7);
+  padding: 6px 11px 0;
+  border-top: 1px solid var(--c-border);
+  background: rgba(7, 10, 16, 0.72);
+}
+.d-mode-select {
+  flex: 1;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--c-border);
+  border-radius: 99px;
+  color: var(--c-muted);
+  font-size: 11px;
+  padding: 3.5px 9px;
+  outline: none;
+  transition: border-color 0.15s, color 0.15s;
+}
+.d-mode-select:focus {
+  border-color: rgba(129, 140, 248, 0.55);
+  color: var(--c-text);
+}
+
+.drawer-composer {
+  padding: 7px 11px 9px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(7, 10, 16, 0.72);
 }
 
 .drawer-composer input {
   flex: 1;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.055);
   border: 1px solid var(--c-border);
-  border-radius: 8px;
-  padding: 6px 10px;
+  border-radius: 10px;
+  padding: 6.5px 10px;
   color: var(--c-text);
   font-size: 12px;
   outline: none;
   user-select: text;
+  transition: border-color 0.15s;
 }
 .drawer-composer input:focus {
-  border-color: var(--c-accent);
+  border-color: rgba(129, 140, 248, 0.55);
 }
 
 .c-mic-btn, .c-send-btn {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid var(--c-border);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.055);
   color: var(--c-text);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: all 0.15s;
+}
+.c-mic-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
 }
 .c-mic-btn.active {
-  background: rgba(16, 185, 129, 0.25);
+  background: rgba(52, 211, 153, 0.22);
   border-color: var(--c-green);
   color: var(--c-green);
 }
 .c-send-btn {
-  background: var(--c-accent);
-  border-color: var(--c-accent);
+  background: var(--c-text);
+  border-color: var(--c-text);
+  color: #070a10;
+}
+.c-send-btn:hover {
+  background: #ffffff;
 }
 
 /* ── Proactive Wake-Up Alert Card ── */
 .alert-view {
-  border-radius: 14px;
-  padding: 10px 12px;
+  border-radius: 16px;
+  padding: 11px 13px;
   background: var(--c-bg);
-  backdrop-filter: blur(20px);
-  border: 1px solid rgba(245, 158, 11, 0.55);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(24px) saturate(150%);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  box-shadow: inset 0 1px 0 var(--c-highlight), 0 12px 28px rgba(0, 0, 0, 0.48);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
+  animation: drawerReveal 0.2s var(--c-ease);
 }
 
 .alert-view.risk-destructive, .alert-view.risk-system_mutation {
-  border-color: rgba(239, 68, 68, 0.75);
+  border-color: rgba(248, 113, 113, 0.65);
 }
 .alert-view.kind-done {
-  border-color: rgba(16, 185, 129, 0.6);
+  border-color: rgba(52, 211, 153, 0.5);
 }
 
 .alert-header {
@@ -499,20 +617,21 @@ body.state-orb .alert-view {
 }
 
 .alert-tier-badge {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 800;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: rgba(245, 158, 11, 0.22);
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(251, 191, 36, 0.18);
   color: #fde68a;
   text-transform: uppercase;
 }
 .alert-view.risk-destructive .alert-tier-badge {
-  background: rgba(239, 68, 68, 0.25);
+  background: rgba(248, 113, 113, 0.22);
   color: #fecaca;
 }
 .alert-view.kind-done .alert-tier-badge {
-  background: rgba(16, 185, 129, 0.22);
+  background: rgba(52, 211, 153, 0.18);
   color: #a7f3d0;
 }
 
@@ -528,9 +647,10 @@ body.state-orb .alert-view {
 .alert-body {
   font-size: 12px;
   color: #e2e8f0;
-  line-height: 1.4;
-  max-height: 46px;
-  overflow: hidden;
+  line-height: 1.45;
+  max-height: 54px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .alert-voice-hint {
@@ -552,4 +672,13 @@ body.state-orb .alert-view {
 @keyframes spinRing {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+@keyframes drawerReveal {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

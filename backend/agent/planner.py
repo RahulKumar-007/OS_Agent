@@ -17,7 +17,7 @@ from tools.base import (
     ToolRegistry,
 )
 
-PLANNER_SYSTEM_PROMPT = """You are AEGIS, a local-first Linux OS intelligence and automation planning agent.
+PLANNER_SYSTEM_PROMPT = """You are NetRunner, a local-first Linux OS intelligence and automation planning agent.
 Your job is to take a user's natural language request (spanning files, documents, knowledge base, memory, terminal, git, docker, web, desktop windows, system metrics, scheduler, and voice) and create a structured execution plan.
 
 You have access to these tools (top relevant subset; call `discover_tools` if you need a tool from another domain):
@@ -62,13 +62,13 @@ If the request cannot be accomplished with available tools, explain why in `summ
 """
 
 CHAT_SYSTEM_PROMPT = (
-    "You are AEGIS, a fast, helpful local-first Linux OS assistant. "
+    "You are NetRunner, a fast, helpful local-first Linux OS assistant. "
     "Answer the user's question concisely and accurately. "
     "If the user is asking you to perform an action on their computer (files, shell, apps, web), "
     "clearly suggest what you can do or ask for missing specifics."
 )
 
-REACT_STEP_PROMPT = """You are AEGIS operating in iterative ReAct mode.
+REACT_STEP_PROMPT = """You are NetRunner operating in iterative ReAct mode.
 You receive the user's goal, available tools, and observations from previous steps.
 Decide the NEXT single tool call, OR conclude with a final answer if the goal is complete or cannot proceed.
 
@@ -82,7 +82,7 @@ To finish:
 {{"action": "final", "answer": "concise final response to the user", "thought": "brief reasoning"}}
 """
 
-GUI_STEP_PROMPT = """You are AEGIS operating in closed-loop Skydive GUI Control mode.
+GUI_STEP_PROMPT = """You are NetRunner operating in closed-loop Skydive GUI Control mode.
 You observe the active window and its AT-SPI2 UI tree, and execute ONE fast step at a time until the goal is complete.
 
 Desktop & Semantic UI tools:
@@ -521,7 +521,7 @@ class Planner:
                 include_core=False,
             )
         system_prompt = (
-            "You are Aegis in GUI Action Mode. Emit ONE valid JSON command per line (JSONL).\n"
+            "You are NetRunner in GUI Action Mode. Emit ONE valid JSON command per line (JSONL).\n"
             "Each line MUST be either:\n"
             '  {"action":"tool","tool":"<desktop_tool_name>","args":{...},"thought":"<brief>"}\n'
             '  {"action":"final","answer":"<summary>","thought":"<brief>"}\n'

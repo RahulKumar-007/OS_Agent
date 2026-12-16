@@ -17,6 +17,13 @@ class EventHub:
     def __init__(self):
         self._clients: Dict[WebSocket, str] = {}
         self._lock = asyncio.Lock()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def bind_loop(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+        try:
+            self._loop = loop or asyncio.get_running_loop()
+        except RuntimeError:
+            pass
 
     async def connect(self, websocket: WebSocket, client_type: str = "web") -> None:
         async with self._lock:
@@ -155,6 +162,88 @@ class EventHub:
             "reversible_steps": reversible_steps,
             "source": source,
         })
+
+    async def emit_overlay_status(
+        self,
+        status: str,
+        message: str = "",
+        speed: str = "fast",
+        task_id: Optional[str] = None,
+        active: bool = True,
+    ) -> None:
+        await self.broadcast({
+            "type": "overlay_status",
+            "status": status,
+            "message": message,
+            "speed": speed,
+            "task_id": task_id,
+            "active": active,
+        })
+
+    async def emit_overlay_highlight(
+        self,
+        x: int,
+        y: int,
+        width: int = 0,
+        height: int = 0,
+        label: str = "",
+        color: str = "#22d3ee",
+        duration_ms: int = 900,
+        task_id: Optional[str] = None,
+    ) -> None:
+        await self.broadcast({
+            "type": "overlay_highlight",
+            "x": int(x),
+            "y": int(y),
+            "width": int(width),
+            "height": int(height),
+            "label": label,
+            "color": color,
+            "duration_ms": int(duration_ms),
+            "task_id": task_id,
+        })
+
+    async def emit_overlay_cursor(
+        self,
+        x: int,
+        y: int,
+        speed: str = "fast",
+        clicking: bool = False,
+        button: Optional[str] = None,
+        task_id: Optional[str] = None,
+    ) -> None:
+        await self.broadcast({
+            "type": "overlay_cursor",
+            "x": int(x),
+            "y": int(y),
+            "speed": speed,
+            "clicking": bool(clicking),
+            "button": button,
+            "task_id": task_id,
+        })
+
+    async def emit_overlay_clear(
+        self,
+        reason: str = "",
+        task_id: Optional[str] = None,
+    ) -> None:
+        await self.broadcast({
+            "type": "overlay_clear",
+            "reason": reason,
+            "task_id": task_id,
+        })
+
+    def schedule_broadcast(self, payload: Dict[str, Any], loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+        """Fire-and-forget broadcast callable safely from worker threads."""
+        target_loop = loop or self._loop
+        if target_loop is None or target_loop.is_closed():
+            return
+        try:
+            target_loop.call_soon_threadsafe(
+                lambda: target_loop.create_task(self.broadcast(payload))
+            )
+        except RuntimeError:
+            pass
 
 
 hub = EventHub()

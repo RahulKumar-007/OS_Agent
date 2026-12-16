@@ -1,5 +1,5 @@
 """
-Plain-English environment diagnostic (`doctor`) for AEGIS desktop automation.
+Plain-English environment diagnostic (`doctor`) for NetRunner desktop automation.
 
 Checks:
   1. X11 display server & input/windowing tools
@@ -52,7 +52,7 @@ class DoctorReport:
         }
 
     def format_plain_english(self) -> str:
-        lines = [f"AEGIS Doctor Report (overall: {self.overall_status.upper()})", ""]
+        lines = [f"NetRunner Doctor Report (overall: {self.overall_status.upper()})", ""]
         badge = {"ok": "[OK]", "warn": "[WARN]", "fail": "[FAIL]"}
         for check in self.checks:
             lines.append(f"{badge.get(check.status, '[?]')} {check.name}: {check.summary}")
@@ -302,7 +302,7 @@ def run_doctor(lm_studio_url: str | None = None) -> DoctorReport:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="AEGIS Desktop Doctor Diagnostic")
+    parser = argparse.ArgumentParser(description="NetRunner Desktop Doctor Diagnostic")
     parser.add_argument("--json", action="store_true", help="Output report as JSON")
     parser.add_argument("--lm-url", default=None, help="Override LM Studio base URL")
     args = parser.parse_args(argv)

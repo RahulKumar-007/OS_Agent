@@ -10,14 +10,12 @@ Features:
 """
 
 import asyncio
-import fnmatch
 import json
 import os
-import re
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Callable, Dict, List, Optional
+from typing import Callable, Optional
 
 import aiosqlite
 
@@ -32,6 +30,7 @@ async def _get_db() -> aiosqlite.Connection:
     db.row_factory = aiosqlite.Row
     await db.execute("PRAGMA journal_mode=WAL")
     await db.execute("PRAGMA foreign_keys=ON")
+    await db.execute("PRAGMA busy_timeout=5000;")
     return db
 
 
@@ -40,6 +39,7 @@ async def init_scheduler_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("PRAGMA foreign_keys=ON")
+        await db.execute("PRAGMA busy_timeout=5000;")
         await db.executescript("""
             CREATE TABLE IF NOT EXISTS scheduled_jobs (
                 id          TEXT PRIMARY KEY,
@@ -386,7 +386,7 @@ class SchedulerService:
             finally:
                 await db.close()
 
-            report = await self._executor.execute_plan(task_id, plan)
+            report = await self._executor.execute_plan(task_id, plan, approved=True)
             summary = f"Task {task_id}: {report.get('completed_steps', 0)}/{report.get('total_steps', 0)} steps completed"
             if self._synthesizer:
                 try:
@@ -406,7 +406,7 @@ class SchedulerService:
             import subprocess as _sp
             if _sh.which("notify-send"):
                 _sp.run(
-                    ["notify-send", action_data.get("title", "AEGIS"), action_data.get("body", "")],
+                    ["notify-send", action_data.get("title", "NetRunner"), action_data.get("body", "")],
                     timeout=3,
                 )
             return "Notification sent"

@@ -8,6 +8,7 @@ const {
   ipcMain,
   nativeImage,
   screen,
+  session,
   shell,
 } = require("electron");
 const { spawn } = require("child_process");
@@ -25,13 +26,14 @@ const SESSION_TOKEN = process.env.AEGIS_API_TOKEN || crypto.randomBytes(32).toSt
 
 const COMPANION_SIZES = {
   orb: { width: 72, height: 72 },
-  pill: { width: 336, height: 80 },
-  drawer: { width: 392, height: 500 },
-  alert: { width: 372, height: 204 },
+  pill: { width: 464, height: 84 },
+  drawer: { width: 404, height: 504 },
+  alert: { width: 464, height: 262 },
 };
 
 let mainWindow = null;
 let companionWindow = null;
+let overlayWindow = null;
 let tray = null;
 let backendProc = null;
 let isQuitting = false;
@@ -44,6 +46,8 @@ let sharedUiState = {
   dnd: false,
   micState: "idle",
   conversationId: null,
+  executionMode: "auto",
+  permissionMode: "ask_each",
 };
 
 function getBoundsStorePath() {
@@ -167,7 +171,7 @@ function createWindow() {
     minHeight: 620,
     frame: false,
     backgroundColor: "#090b10",
-    title: "AEGIS",
+    title: "NetRunner",
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     show: false,
     webPreferences: {
@@ -175,6 +179,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -230,6 +235,10 @@ function createWindow() {
       companionWindow.destroy();
       companionWindow = null;
     }
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.destroy();
+      overlayWindow = null;
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -259,10 +268,11 @@ function createCompanionWindow() {
     transparent: true,
     backgroundColor: "#00000000",
     alwaysOnTop: true,
+    focusable: false,
     skipTaskbar: true,
     resizable: false,
     hasShadow: false,
-    title: "AEGIS Companion",
+    title: "NetRunner Companion",
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     show: false,
     webPreferences: {
@@ -270,6 +280,7 @@ function createCompanionWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -296,6 +307,124 @@ function createCompanionWindow() {
   return companionWindow;
 }
 
+function createOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed()) return overlayWindow;
+
+  const wa = screen.getPrimaryDisplay().workArea;
+  overlayWindow = new BrowserWindow({
+    x: wa.x,
+    y: wa.y,
+    width: wa.width,
+    height: wa.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: "#00000000",
+    focusable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    enableLargerThanScreen: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  overlayWindow.setIgnoreMouseEvents(true);
+  try {
+    overlayWindow.setAlwaysOnTop(true, "screen-saver");
+    overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } catch {}
+
+  overlayWindow.webContents.on("did-finish-load", () => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send("aegis:overlayBounds", screen.getPrimaryDisplay().workArea);
+    }
+  });
+
+  overlayWindow.loadURL(`${APP_URL}/overlay.html`);
+  return overlayWindow;
+}
+
+function showOverlayWindow() {
+  const win = createOverlayWindow();
+  const wa = screen.getPrimaryDisplay().workArea;
+  try {
+    win.setBounds({ x: wa.x, y: wa.y, width: wa.width, height: wa.height });
+    win.setIgnoreMouseEvents(true);
+    win.setAlwaysOnTop(true, "screen-saver");
+    win.webContents.send("aegis:overlayBounds", wa);
+    if (!win.isVisible()) {
+      win.showInactive();
+    }
+  } catch {}
+}
+
+function hideOverlayWindow() {
+  if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) {
+    overlayWindow.hide();
+  }
+}
+
+function setGuiControlActive(active) {
+  if (active) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+      mainWindow.minimize();
+    }
+    if (!sharedUiState.companionActive) {
+      enterCompanionMode({ inactive: true });
+    } else if (companionWindow && !companionWindow.isDestroyed() && !companionWindow.isVisible()) {
+      companionWindow.showInactive();
+    }
+    showOverlayWindow();
+  } else {
+    hideOverlayWindow();
+  }
+}
+
+function triggerEmergencyAbort(reason = "global_hotkey") {
+  return new Promise((resolve) => {
+    try {
+      const targetUrl = new URL(`${APP_URL}/api/desktop/abort?reason=${encodeURIComponent(reason)}`);
+      const req = http.request(
+        {
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || 8000,
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          method: "POST",
+          timeout: 1500,
+          headers: {
+            Authorization: `Bearer ${SESSION_TOKEN}`,
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode === 200);
+        }
+      );
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.end();
+    } catch {
+      resolve(false);
+    }
+
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send("aegis:overlayEvent", { type: "overlay_clear", reason });
+    }
+    sendCompanionEvent({ type: "hotkey_abort", reason });
+  });
+}
+
 function applyCompanionStateBounds(nextState) {
   const win = createCompanionWindow();
   const prevState = companionState;
@@ -306,6 +435,9 @@ function applyCompanionStateBounds(nextState) {
   const base = anchorRect || curBounds;
   const targetSize = COMPANION_SIZES[nextState] || COMPANION_SIZES.pill;
   companionState = nextState;
+  try {
+    win.setFocusable(nextState === "drawer");
+  } catch {}
 
   const display = screen.getDisplayNearestPoint({
     x: Math.round(base.x + base.width / 2),
@@ -334,28 +466,25 @@ function applyCompanionStateBounds(nextState) {
   };
 }
 
-function enterCompanionMode() {
+function enterCompanionMode({ inactive = false } = {}) {
   const win = createCompanionWindow();
   sharedUiState.companionActive = true;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.minimize();
   }
-  if (win.webContents.isLoading()) {
-    win.webContents.once("did-finish-load", () => {
-      win.show();
-      try {
-        win.setAlwaysOnTop(true, "floating");
-      } catch {}
-      broadcastSharedState();
-      sendCompanionEvent({ type: "entered_companion" });
-    });
-  } else {
-    win.show();
+  const reveal = () => {
+    if (inactive) win.showInactive();
+    else win.show();
     try {
       win.setAlwaysOnTop(true, "floating");
     } catch {}
     broadcastSharedState();
     sendCompanionEvent({ type: "entered_companion" });
+  };
+  if (win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", reveal);
+  } else {
+    reveal();
   }
 }
 
@@ -391,7 +520,7 @@ function createTray() {
       icon = nativeImage.createFromDataURL(`data:image/png;base64,${pngBase64}`);
     }
     tray = new Tray(icon.resize({ width: 18, height: 18 }));
-    tray.setToolTip("AEGIS — Autonomous OS Intelligence");
+    tray.setToolTip("NetRunner — Autonomous OS Intelligence");
     tray.on("click", () => toggleCompanionMode());
     rebuildTrayMenu();
   } catch (err) {
@@ -403,7 +532,7 @@ function rebuildTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
     {
-      label: sharedUiState.companionActive ? "Restore Full AEGIS" : "Enable Companion Mode",
+      label: sharedUiState.companionActive ? "Restore Full NetRunner" : "Enable Companion Mode",
       click: () => toggleCompanionMode(),
     },
     {
@@ -435,7 +564,7 @@ function rebuildTrayMenu() {
       click: () => exitCompanionMode(),
     },
     {
-      label: "Quit AEGIS",
+      label: "Quit NetRunner",
       click: () => {
         isQuitting = true;
         app.quit();
@@ -455,6 +584,9 @@ function registerShortcuts() {
         enterCompanionMode();
       }
       sendCompanionEvent({ type: "hotkey_ptt" });
+    });
+    globalShortcut.register("CommandOrControl+Shift+X", () => {
+      triggerEmergencyAbort("global_hotkey");
     });
   } catch (err) {
     console.warn("Global shortcut registration failed:", err.message);
@@ -545,6 +677,13 @@ ipcMain.on("aegis:syncSharedState", (_ev, patch) => {
   }
 });
 ipcMain.handle("aegis:getSharedState", () => sharedUiState);
+
+// Overlay & GUI Control IPC handlers
+ipcMain.on("aegis:overlayShow", () => showOverlayWindow());
+ipcMain.on("aegis:overlayHide", () => hideOverlayWindow());
+ipcMain.handle("aegis:overlayGetBounds", () => screen.getPrimaryDisplay().workArea);
+ipcMain.on("aegis:setGuiControlActive", (_ev, active) => setGuiControlActive(Boolean(active)));
+ipcMain.handle("aegis:abortDesktopAgent", (_ev, reason) => triggerEmergencyAbort(reason || "ui_stop"));
 ipcMain.on("aegis:companionContextMenu", (ev) => {
   const menu = Menu.buildFromTemplate([
     {
@@ -576,7 +715,7 @@ ipcMain.on("aegis:companionContextMenu", (ev) => {
     },
     { type: "separator" },
     {
-      label: "Restore Full AEGIS",
+      label: "Restore Full NetRunner",
       click: () => exitCompanionMode(),
     },
   ]);
@@ -589,12 +728,24 @@ app.commandLine.appendSwitch("disable-gpu-sandbox");
 
 app.whenReady().then(async () => {
   try {
+    await session.defaultSession.clearCache().catch(() => {});
     await ensureBackend();
     createWindow();
+    createOverlayWindow();
+    if (!process.env.AEGIS_CAPTURE_AND_QUIT) {
+      createCompanionWindow();
+    }
     createTray();
     registerShortcuts();
+    screen.on("display-metrics-changed", () => {
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        const wa = screen.getPrimaryDisplay().workArea;
+        overlayWindow.setBounds({ x: wa.x, y: wa.y, width: wa.width, height: wa.height });
+        overlayWindow.webContents.send("aegis:overlayBounds", wa);
+      }
+    });
   } catch (err) {
-    dialog.showErrorBox("AEGIS Startup Error", String(err.stack || err));
+    dialog.showErrorBox("NetRunner Startup Error", String(err.stack || err));
     app.quit();
   }
 });

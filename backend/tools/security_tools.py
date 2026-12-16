@@ -5,12 +5,12 @@ File permission management, encryption, secure deletion, sensitive data detectio
 
 import asyncio
 import base64
+import logging
 import os
 import re
 import secrets
 import stat
 import struct
-from datetime import datetime
 from typing import Dict, List
 
 from tools.base import Tool, ToolResult
@@ -30,6 +30,8 @@ except ImportError:
 
 _AEGIS_ENC_MAGIC = b"AEGIS256"
 _ENC_CHUNK_SIZE = 1024 * 1024  # 1 MiB streaming chunks
+
+logger = logging.getLogger(__name__)
 
 
 class ViewPermissionsTool(Tool):
@@ -60,7 +62,8 @@ class ViewPermissionsTool(Tool):
                         item_path = os.path.join(root, item)
                         try:
                             results.append(self._get_permission_info(item_path))
-                        except:
+                        except OSError as e:
+                            logger.debug("Skipping permission info for %s: %s", item_path, e)
                             continue
             else:
                 results.append(self._get_permission_info(path))
@@ -68,8 +71,8 @@ class ViewPermissionsTool(Tool):
                     for item in os.listdir(path):
                         item_path = os.path.join(path, item)
                         results.append(self._get_permission_info(item_path))
-                except:
-                    pass
+                except OSError as e:
+                    logger.debug("Failed to list or stat directory %s: %s", path, e)
 
         return ToolResult(
             success=True,
@@ -90,7 +93,14 @@ class ViewPermissionsTool(Tool):
 
             owner = pwd.getpwuid(st.st_uid).pw_name
             group = grp.getgrgid(st.st_gid).gr_name
-        except:
+        except (ImportError, KeyError, OSError) as e:
+            logger.debug(
+                "Could not resolve uid/gid (%s/%s) for %s: %s",
+                st.st_uid,
+                st.st_gid,
+                path,
+                e,
+            )
             owner = str(st.st_uid)
             group = str(st.st_gid)
 
@@ -146,8 +156,8 @@ class EditPermissionsTool(Tool):
                         try:
                             os.chmod(item, new_mode)
                             changed_files.append(item)
-                        except:
-                            pass
+                        except OSError as e:
+                            logger.warning("Failed to chmod %s: %s", item, e)
             else:
                 os.chmod(path, new_mode)
                 changed_files.append(path)
@@ -279,8 +289,8 @@ class DetectSensitiveFilesTool(Tool):
                     ):
                         findings.extend(self._scan_file(fpath))
                         files_scanned += 1
-        except:
-            pass
+        except OSError as e:
+            logger.warning("Failed to scan %s for sensitive data: %s", path, e)
 
         by_type = {}
         for f in findings:
@@ -312,8 +322,8 @@ class DetectSensitiveFilesTool(Tool):
                                     "match": match.group(0)[:50],
                                 }
                             )
-        except:
-            pass
+        except (OSError, UnicodeError) as e:
+            logger.debug("Skipping file %s during sensitive data scan: %s", filepath, e)
         return findings
 
 

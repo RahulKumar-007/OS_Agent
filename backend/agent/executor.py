@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Dict, List, Optional
 
+from agent.run_controller import get_current_run, run_controller
 from database.models import get_db
 from permissions.policy import PolicyEngine
 from tools.base import ToolRegistry, ToolResult
@@ -117,6 +118,8 @@ class Executor:
         task_id: str,
         plan: Dict,
         on_step_complete=None,
+        run_handle=None,
+        approved: bool = False,
     ) -> Dict:
         """
         Execute an approved plan.
@@ -125,6 +128,8 @@ class Executor:
             task_id: ID of the task being executed
             plan: The plan dict with steps
             on_step_complete: Optional async callback(step_index, result)
+            run_handle: Optional RunHandle for pause/cancel/abort coordination
+            approved: Whether high-risk / destructive steps in this plan were explicitly approved
 
         Returns:
             Execution report
@@ -135,6 +140,10 @@ class Executor:
         errors = []
         reversible_steps = 0
         start_time = datetime.now()
+        aborted_reason = None
+        user_takeover = False
+        awaiting_approval_info = None
+        plan_approved = bool(approved or plan.get("approved"))
 
         # Store results from previous steps for result chaining
         step_outputs = {}  # {step_index: result_data}
@@ -143,6 +152,17 @@ class Executor:
         try:
             db = await get_db()
             for i, step in enumerate(steps):
+                active_handle = run_handle or run_controller.get_run(task_id) or get_current_run()
+                if active_handle is not None:
+                    if active_handle.input_pause.is_set() and not (
+                        active_handle.cancel_event.is_set() or active_handle.input_abort.is_set()
+                    ):
+                        await active_handle.resumed_event.wait()
+                    if active_handle.cancel_event.is_set() or active_handle.input_abort.is_set():
+                        aborted_reason = active_handle.reason or "cancelled"
+                        user_takeover = active_handle.state == "takeover"
+                        break
+
                 step_id = str(uuid.uuid4())
                 tool_name = step.get("tool", "")
                 args = step.get("args", {}).copy()  # Copy to avoid modifying original
@@ -255,30 +275,88 @@ class Executor:
                 )
                 await db.commit()
 
-                # Policy check — recursively inspect string, list, dict, and shell command path args.
+                # Policy check — recursively inspect paths + GUI context-aware guardrails + requires_approval.
                 paths_to_check = self._extract_paths_from_args(tool_name, args)
-
-                if paths_to_check:
-                    policy_result = self.policy.validate_action(
-                        tool_name, paths_to_check
+                policy_result = self.policy.validate_action(tool_name, paths_to_check)
+                if not policy_result["allowed"]:
+                    error_msg = f"Policy denied: {policy_result['reason']}"
+                    await db.execute(
+                        "UPDATE executions SET status='denied', error=?, completed_at=? WHERE id=?",
+                        (error_msg, datetime.now().isoformat(), step_id),
                     )
-                    if not policy_result["allowed"]:
-                        error_msg = f"Policy denied: {policy_result['reason']}"
-                        await db.execute(
-                            "UPDATE executions SET status='denied', error=?, completed_at=? WHERE id=?",
-                            (error_msg, datetime.now().isoformat(), step_id),
-                        )
-                        await db.commit()
-                        errors.append({"step": i, "error": error_msg})
-                        results.append(
-                            {
-                                "step_index": i,
-                                "tool": tool_name,
-                                "status": "denied",
-                                "error": error_msg,
-                            }
-                        )
-                        continue
+                    await db.commit()
+                    errors.append({"step": i, "error": error_msg})
+                    results.append(
+                        {
+                            "step_index": i,
+                            "tool": tool_name,
+                            "status": "denied",
+                            "error": error_msg,
+                        }
+                    )
+                    continue
+
+                gui_policy = (
+                    self.policy.validate_gui_action(
+                        tool_name,
+                        args,
+                        active_window=step.get("active_window"),
+                        target_node=step.get("target_node"),
+                    )
+                    if hasattr(self.policy, "validate_gui_action")
+                    else {"allowed": True, "requires_approval": False}
+                )
+                if not gui_policy.get("allowed", True):
+                    error_msg = f"Policy denied: {gui_policy.get('reason', 'GUI policy denied')}"
+                    await db.execute(
+                        "UPDATE executions SET status='denied', error=?, completed_at=? WHERE id=?",
+                        (error_msg, datetime.now().isoformat(), step_id),
+                    )
+                    await db.commit()
+                    errors.append({"step": i, "error": error_msg})
+                    results.append(
+                        {
+                            "step_index": i,
+                            "tool": tool_name,
+                            "status": "denied",
+                            "error": error_msg,
+                        }
+                    )
+                    continue
+
+                step_needs_approval = bool(
+                    policy_result.get("requires_approval") or gui_policy.get("requires_approval")
+                )
+                step_approved = bool(plan_approved or step.get("approved"))
+                if step_needs_approval and not step_approved:
+                    approval_reason = (
+                        gui_policy.get("reason")
+                        if gui_policy.get("requires_approval")
+                        else f"Tool '{tool_name}' requires user approval before execution."
+                    )
+                    await db.execute(
+                        "UPDATE executions SET status='awaiting_approval', error=?, completed_at=? WHERE id=?",
+                        (approval_reason, datetime.now().isoformat(), step_id),
+                    )
+                    await db.commit()
+                    awaiting_approval_info = {
+                        "step_index": i,
+                        "tool": tool_name,
+                        "args": args,
+                        "reason": approval_reason,
+                        "category": gui_policy.get("category"),
+                        "risk_level": gui_policy.get("risk_level", "high_risk"),
+                    }
+                    results.append(
+                        {
+                            "step_index": i,
+                            "tool": tool_name,
+                            "status": "awaiting_approval",
+                            "requires_approval": True,
+                            "message": approval_reason,
+                        }
+                    )
+                    break
 
                 # Get the tool
                 tool = self.tools.get(tool_name)
@@ -314,9 +392,10 @@ class Executor:
                 # Execute tool with step timeout protection (60s default)
                 step_timeout = step.get("timeout_seconds", 60.0)
                 try:
-                    tool_result: ToolResult = await asyncio.wait_for(
-                        tool.execute(args), timeout=float(step_timeout)
-                    )
+                    with run_controller.bind_run(active_handle):
+                        tool_result: ToolResult = await asyncio.wait_for(
+                            tool.execute(args), timeout=float(step_timeout)
+                        )
                     # Auto-broaden recursive filename searches that find nothing:
                     # if the planner narrowed the path (e.g. ~/Downloads) but the file
                     # is elsewhere under ~, retry once from ~ before giving up.
@@ -374,8 +453,9 @@ class Executor:
                     )
                     continue
 
-                # Tool executed successfully, process results
-                status = "completed" if tool_result.success else "failed"
+                # Tool executed, process results
+                is_aborted = isinstance(tool_result.data, dict) and bool(tool_result.data.get("aborted"))
+                status = "cancelled" if is_aborted else ("completed" if tool_result.success else "failed")
                 await db.execute(
                     """UPDATE executions
                        SET status=?, result_json=?, completed_at=?
@@ -451,13 +531,33 @@ class Executor:
                 if on_step_complete:
                     await on_step_complete(i, step_result)
 
+                if is_aborted:
+                    aborted_reason = (tool_result.data or {}).get("reason") or tool_result.message
+                    user_takeover = bool((tool_result.data or {}).get("user_takeover"))
+                    if active_handle is not None:
+                        active_handle.input_abort.set()
+                        active_handle.cancel_event.set()
+                        active_handle.reason = aborted_reason
+                        active_handle.state = "takeover" if user_takeover else "cancelled"
+                    break
+
             end_time = datetime.now()
             duration = (end_time - start_time).total_seconds()
+
+            final_status = (
+                "cancelled"
+                if aborted_reason is not None
+                else (
+                    "awaiting_approval"
+                    if awaiting_approval_info is not None
+                    else ("completed" if not errors else "completed_with_errors")
+                )
+            )
 
             # Build execution report
             report = {
                 "task_id": task_id,
-                "status": "completed" if not errors else "completed_with_errors",
+                "status": final_status,
                 "total_steps": len(steps),
                 "completed_steps": sum(
                     1 for r in results if r["status"] == "completed"
@@ -472,6 +572,12 @@ class Executor:
                 "errors": errors,
                 "steps": results,
             }
+            if awaiting_approval_info is not None:
+                report["requires_approval"] = True
+                report["pending_approval"] = awaiting_approval_info
+            if aborted_reason is not None:
+                report["abort_reason"] = aborted_reason
+                report["user_takeover"] = user_takeover
 
             # Update task record
             await db.execute(
@@ -486,6 +592,18 @@ class Executor:
             await db.commit()
 
             return report
+
+        except asyncio.CancelledError:
+            if db is not None:
+                try:
+                    await db.execute(
+                        "UPDATE tasks SET status='cancelled', updated_at=? WHERE id=? AND status IN ('pending', 'awaiting_approval', 'executing')",
+                        (datetime.now().isoformat(), task_id),
+                    )
+                    await db.commit()
+                except Exception:
+                    pass
+            raise
 
         finally:
             if db is not None:

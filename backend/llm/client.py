@@ -7,7 +7,6 @@ import asyncio
 import httpx
 import json
 import yaml
-import os
 from typing import Optional, Dict, List
 
 

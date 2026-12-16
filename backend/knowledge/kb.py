@@ -14,9 +14,8 @@ import asyncio
 import json
 import os
 import re
-import time
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 import aiosqlite
 
@@ -32,6 +31,7 @@ async def init_kb_db():
     os.makedirs(KB_DIR, exist_ok=True)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("PRAGMA journal_mode=WAL")
+        await db.execute("PRAGMA busy_timeout=5000;")
         await db.executescript("""
             CREATE TABLE IF NOT EXISTS notes (
                 id          TEXT PRIMARY KEY,
@@ -55,6 +55,8 @@ async def init_kb_db():
 async def _get_db():
     db = await aiosqlite.connect(DB_PATH)
     db.row_factory = aiosqlite.Row
+    await db.execute("PRAGMA journal_mode=WAL;")
+    await db.execute("PRAGMA busy_timeout=5000;")
     return db
 
 

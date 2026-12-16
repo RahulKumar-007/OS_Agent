@@ -46,11 +46,20 @@ TOOL_RISK_TIERS: Dict[str, str] = {
     "run_scheduled_job": RISK_SYSTEM_MUTATION,
     "window_action": RISK_SYSTEM_MUTATION,
     "vscode_run_command": RISK_SYSTEM_MUTATION,
+    "press_hotkey": RISK_SYSTEM_MUTATION,
     # Network egress
     "http_request": RISK_NETWORK_EGRESS,
     "web_search": RISK_NETWORK_EGRESS,
     "web_scrape": RISK_NETWORK_EGRESS,
     "web_synthesize": RISK_NETWORK_EGRESS,
+    # Read-only desktop primitives
+    "list_installed_apps": RISK_READ_ONLY,
+    "mouse_move": RISK_READ_ONLY,
+    "scroll": RISK_READ_ONLY,
+    "get_ui_tree": RISK_READ_ONLY,
+    "find_ui_elements": RISK_READ_ONLY,
+    "focus_ui_element": RISK_READ_ONLY,
+    "vision_locate": RISK_READ_ONLY,
     # Reversible writes
     "create_file": RISK_WRITE_REVERSIBLE,
     "patch_file": RISK_WRITE_REVERSIBLE,
@@ -72,6 +81,13 @@ TOOL_RISK_TIERS: Dict[str, str] = {
     "git_add": RISK_WRITE_REVERSIBLE,
     "git_pull": RISK_WRITE_REVERSIBLE,
     "clipboard_write": RISK_WRITE_REVERSIBLE,
+    "mouse_click": RISK_WRITE_REVERSIBLE,
+    "type_text": RISK_WRITE_REVERSIBLE,
+    "click_ui_element": RISK_WRITE_REVERSIBLE,
+    "set_ui_text": RISK_WRITE_REVERSIBLE,
+    "launch_app": RISK_WRITE_REVERSIBLE,
+    "media_control": RISK_WRITE_REVERSIBLE,
+    "volume_control": RISK_WRITE_REVERSIBLE,
     "kb_create_note": RISK_WRITE_REVERSIBLE,
     "kb_update_note": RISK_WRITE_REVERSIBLE,
     "kb_delete_note": RISK_WRITE_REVERSIBLE,
@@ -90,7 +106,16 @@ DOMAIN_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "git": ("git", "commit", "branch", "diff", "status", "push", "pull", "checkout", "repo"),
     "plugins": ("docker", "container", "vscode", "code", "apt", "pip", "npm", "snap", "flatpak", "package", "http", "api", "curl", "sqlite", "sql", "database"),
     "system": ("system", "cpu", "ram", "memory", "disk", "gpu", "metrics", "network", "port", "drive", "uptime", "hardware", "audit", "permission"),
-    "desktop": ("window", "clipboard", "paste", "screenshot", "notify", "notification", "desktop", "focus", "minimize", "maximize", "open"),
+    "desktop": (
+        "window", "clipboard", "paste", "screenshot", "notify", "notification",
+        "desktop", "focus", "minimize", "maximize", "open", "mouse", "click",
+        "move", "cursor", "drag", "type", "keyboard", "hotkey", "shortcut",
+        "key", "press", "scroll", "app", "launch", "application", "media",
+        "play", "pause", "volume", "mute", "audio", "sound", "display",
+        "monitor", "screen", "ui", "tree", "element", "button", "field",
+        "input", "textbox", "menu", "tab", "checkbox", "dialog", "gui",
+        "accessibility", "atspi", "vision", "visual", "locate",
+    ),
     "scheduler": ("schedule", "cron", "timer", "interval", "recurring", "remind", "job", "automate", "automation"),
     "web": ("web", "internet", "google", "url", "scrape", "webpage", "online", "synthesize", "research"),
     "voice": ("voice", "audio", "transcribe", "whisper", "speak", "tts", "mp3", "wav", "podcast", "recording"),
@@ -246,7 +271,12 @@ class ToolRegistry:
             return "documents"
         if any(k in n for k in ("search", "index")):
             return "search"
-        if any(k in n for k in ("clipboard", "window", "screenshot", "desktop_notify", "open_file")):
+        if any(k in n for k in (
+            "clipboard", "window", "screenshot", "desktop_notify", "open_file",
+            "mouse_", "type_text", "press_hotkey", "scroll", "launch_app",
+            "list_installed_apps", "media_control", "volume_control", "display_info",
+            "_ui_", "vision_locate",
+        )):
             return "desktop"
         if any(k in n for k in ("terminal", "process", "kill_process", "env_vars")):
             return "terminal"
@@ -261,9 +291,15 @@ class ToolRegistry:
         query: str,
         history: Optional[List[Dict[str, str]]] = None,
         max_tools: int = 16,
+        include_core: bool = True,
+        domain_filter: Optional[str] = None,
     ) -> str:
         """Select top-K relevant enabled tools for the given query to keep prompts compact."""
-        enabled_tools = [t for t in self._tools.values() if t.name not in self._disabled]
+        enabled_tools = [
+            t for t in self._tools.values()
+            if t.name not in self._disabled
+            and (domain_filter is None or self._infer_domain(t) == domain_filter)
+        ]
         if len(enabled_tools) <= max_tools:
             return "\n".join(self._format_tool(t) for t in enabled_tools)
 
@@ -288,7 +324,7 @@ class ToolRegistry:
 
         scored: List[Tuple[float, Tool]] = []
         for tool in enabled_tools:
-            if tool.name in CORE_TOOL_NAMES:
+            if include_core and tool.name in CORE_TOOL_NAMES:
                 continue
             dom = self._infer_domain(tool)
             score = domain_scores.get(dom, 0.0)
@@ -312,12 +348,13 @@ class ToolRegistry:
 
         selected: List[Tool] = []
         seen = set()
-        # Always include core baseline tools if enabled
-        for cname in ("discover_tools", "search_files", "indexed_search", "list_directory", "read_file_content"):
-            t = self.get(cname)
-            if t and t.name not in seen:
-                selected.append(t)
-                seen.add(t.name)
+        if include_core:
+            # Always include core baseline tools if enabled
+            for cname in ("discover_tools", "search_files", "indexed_search", "list_directory", "read_file_content"):
+                t = self.get(cname)
+                if t and t.name not in seen and (domain_filter is None or self._infer_domain(t) == domain_filter):
+                    selected.append(t)
+                    seen.add(t.name)
 
         for _score, t in scored:
             if len(selected) >= max_tools:
@@ -331,7 +368,7 @@ class ToolRegistry:
 
 class DiscoverToolsTool(Tool):
     name = "discover_tools"
-    description = "Search the full registry of AEGIS tools by keyword or domain when a needed tool is not listed."
+    description = "Search the full registry of NetRunner tools by keyword or domain when a needed tool is not listed."
     domain = "system"
     risk_tier = RISK_READ_ONLY
     parameters_schema = {

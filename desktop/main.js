@@ -34,6 +34,7 @@ const COMPANION_SIZES = {
 let mainWindow = null;
 let companionWindow = null;
 let overlayWindow = null;
+let lastOverlayBounds = null;
 let tray = null;
 let backendProc = null;
 let isQuitting = false;
@@ -342,9 +343,16 @@ function createOverlayWindow() {
     overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   } catch {}
 
+  overlayWindow.on("closed", () => {
+    overlayWindow = null;
+    lastOverlayBounds = null;
+  });
+
   overlayWindow.webContents.on("did-finish-load", () => {
     if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.webContents.send("aegis:overlayBounds", screen.getPrimaryDisplay().workArea);
+      const bounds = screen.getPrimaryDisplay().workArea;
+      lastOverlayBounds = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+      overlayWindow.webContents.send("aegis:overlayBounds", bounds);
     }
   });
 
@@ -352,15 +360,29 @@ function createOverlayWindow() {
   return overlayWindow;
 }
 
+function syncOverlayBounds(win, wa) {
+  const same =
+    lastOverlayBounds &&
+    lastOverlayBounds.x === wa.x &&
+    lastOverlayBounds.y === wa.y &&
+    lastOverlayBounds.width === wa.width &&
+    lastOverlayBounds.height === wa.height;
+  if (!same) {
+    lastOverlayBounds = { x: wa.x, y: wa.y, width: wa.width, height: wa.height };
+    win.setBounds(lastOverlayBounds);
+    win.webContents.send("aegis:overlayBounds", wa);
+  }
+}
+
 function showOverlayWindow() {
   const win = createOverlayWindow();
   const wa = screen.getPrimaryDisplay().workArea;
   try {
-    win.setBounds({ x: wa.x, y: wa.y, width: wa.width, height: wa.height });
-    win.setIgnoreMouseEvents(true);
-    win.setAlwaysOnTop(true, "screen-saver");
-    win.webContents.send("aegis:overlayBounds", wa);
-    if (!win.isVisible()) {
+    const wasVisible = win.isVisible();
+    syncOverlayBounds(win, wa);
+    if (!wasVisible) {
+      win.setIgnoreMouseEvents(true);
+      win.setAlwaysOnTop(true, "screen-saver");
       win.showInactive();
     }
   } catch {}
@@ -739,9 +761,7 @@ app.whenReady().then(async () => {
     registerShortcuts();
     screen.on("display-metrics-changed", () => {
       if (overlayWindow && !overlayWindow.isDestroyed()) {
-        const wa = screen.getPrimaryDisplay().workArea;
-        overlayWindow.setBounds({ x: wa.x, y: wa.y, width: wa.width, height: wa.height });
-        overlayWindow.webContents.send("aegis:overlayBounds", wa);
+        syncOverlayBounds(overlayWindow, screen.getPrimaryDisplay().workArea);
       }
     });
   } catch (err) {

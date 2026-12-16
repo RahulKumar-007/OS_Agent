@@ -83,6 +83,7 @@ const CMD_ITEMS = [
   { label: "Export Full Backup (.zip)", hint: "Action", action: () => { window.location.href = window.aegisAuthUrl(`${API_BASE}/api/export?format=zip`); } },
 ];
 let cmdSelectedIndex = 0;
+let cmdCloseTimer = null;
 
 function switchPage(page) {
   const nav = document.getElementById(`nav-${page}`);
@@ -93,6 +94,11 @@ function openCommandPalette() {
   const modal = document.getElementById("cmdPaletteModal");
   const input = document.getElementById("cmdPaletteInput");
   if (!modal || !input) return;
+  if (cmdCloseTimer) {
+    clearTimeout(cmdCloseTimer);
+    cmdCloseTimer = null;
+  }
+  modal.classList.remove("closing");
   modal.style.display = "flex";
   input.value = "";
   cmdSelectedIndex = 0;
@@ -102,7 +108,19 @@ function openCommandPalette() {
 
 function closeCommandPalette() {
   const modal = document.getElementById("cmdPaletteModal");
-  if (modal) modal.style.display = "none";
+  if (!modal || modal.style.display === "none") return;
+  if (prefersReducedMotion) {
+    modal.classList.remove("closing");
+    modal.style.display = "none";
+    return;
+  }
+  modal.classList.add("closing");
+  if (cmdCloseTimer) clearTimeout(cmdCloseTimer);
+  cmdCloseTimer = setTimeout(() => {
+    modal.classList.remove("closing");
+    modal.style.display = "none";
+    cmdCloseTimer = null;
+  }, 150);
 }
 
 function getFilteredCmdItems(query) {
@@ -145,6 +163,11 @@ function renderCommandPalette(query) {
       items[i]?.action();
     });
   });
+  const selectedEl = list.querySelector(".cmd-item.selected");
+  selectedEl?.scrollIntoView({
+    block: "nearest",
+    behavior: prefersReducedMotion ? "auto" : "smooth",
+  });
 }
 
 document.getElementById("cmdPaletteBtn")?.addEventListener("click", openCommandPalette);
@@ -186,20 +209,59 @@ function setAiState(state) {
   const strip = document.getElementById("consoleStatusStrip");
   const stripText = document.getElementById("consoleStatusText");
   const heroStatus = document.getElementById("heroStatus");
+  const normalized = STATUS_LABELS[state] ? state : "idle";
+
+  document.body.classList.remove("ai-idle", "ai-thinking", "ai-listening", "ai-speaking", "ai-executing");
+  document.body.classList.add(`ai-${normalized}`);
 
   [aiCore, strip].forEach((el) => {
     if (!el) return;
     el.classList.remove("thinking", "listening", "speaking", "executing");
-    if (state !== "idle") el.classList.add(state);
+    if (normalized !== "idle") el.classList.add(normalized);
   });
 
-  const label = STATUS_LABELS[state] || STATUS_LABELS.idle;
+  const label = STATUS_LABELS[normalized] || STATUS_LABELS.idle;
   if (stripText) stripText.textContent = label;
   if (heroStatus) {
     const span = heroStatus.querySelector("span:last-child");
     if (span) span.textContent = `${label} — NETRUNNER ONLINE`;
   }
 }
+
+// ─── Smooth Auto-Scroll on Chat Feed ─────────────────────────
+function initSmoothChatScroll() {
+  const container = document.getElementById("chatMessages");
+  if (!container) return;
+  let stickToBottom = true;
+  let scrollRaf = null;
+
+  container.addEventListener("scroll", () => {
+    const distFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    stickToBottom = distFromBottom < 140;
+  }, { passive: true });
+
+  const scheduleScroll = (force = false) => {
+    if (!force && !stickToBottom) return;
+    if (scrollRaf) cancelAnimationFrame(scrollRaf);
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: prefersReducedMotion ? "auto" : "smooth",
+      });
+    });
+  };
+
+  const observer = new MutationObserver((mutations) => {
+    const hasNewRow = mutations.some((m) =>
+      Array.from(m.addedNodes).some((n) => n.nodeType === 1 && (n.classList?.contains("msg-row") || n.classList?.contains("thinking-block") || n.classList?.contains("report-card"))),
+    );
+    if (hasNewRow) stickToBottom = true;
+    scheduleScroll(hasNewRow);
+  });
+  observer.observe(container, { childList: true, subtree: true, characterData: true });
+}
+initSmoothChatScroll();
 
 // ─── Page Navigation + Module Lifecycle ───
 document.querySelectorAll(".nav-item").forEach((btn) => {

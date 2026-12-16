@@ -200,7 +200,7 @@ class RustBridge:
             ],
             timeout=timeout,
         )
-        if data and isinstance(data.get("waypoints"), list):
+        if data and isinstance(data.get("waypoints"), list) and data["waypoints"]:
             try:
                 return [
                     (int(wp["x"]), int(wp["y"]), float(wp["sleep_after_sec"]))

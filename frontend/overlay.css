@@ -1,3 +1,26 @@
+/* ═══════════════════════════════════════════════════════════════
+   NETRUNNER SCREEN OVERLAY — Skydive Frosted-Glass & Spring Motion
+   All continuous animations strictly composite transform + opacity.
+   ═══════════════════════════════════════════════════════════════ */
+
+:root {
+  --ov-bg: rgba(10, 13, 20, 0.84);
+  --ov-bg-label: rgba(10, 13, 20, 0.92);
+  --ov-border: rgba(255, 255, 255, 0.13);
+  --ov-text: #f3f5f9;
+  --ov-muted: #9aa3b2;
+
+  --ov-cyan: #22d3ee;
+  --ov-sky: #38bdf8;
+  --ov-indigo: #818cf8;
+  --ov-emerald: #34d399;
+  --ov-amber: #fbbf24;
+  --ov-red: #f87171;
+
+  --ov-spring: cubic-bezier(0.22, 1.28, 0.36, 1);
+  --ov-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -11,7 +34,8 @@ html, body {
   height: 100%;
   background: transparent !important;
   overflow: hidden;
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 .hidden {
@@ -25,13 +49,17 @@ html, body {
   overflow: hidden;
 }
 
+/* ── Screen Perimeter Frame ── */
 .overlay-frame {
   position: fixed;
   inset: 0;
-  border: 2px solid rgba(34, 211, 238, 0.28);
-  box-shadow: inset 0 0 28px rgba(34, 211, 238, 0.10);
+  border: 1.5px solid rgba(56, 189, 248, 0.24);
+  box-shadow:
+    inset 0 0 36px rgba(56, 189, 248, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
   opacity: 0;
-  transition: opacity 0.2s ease, border-color 0.2s ease;
+  will-change: opacity;
+  transition: opacity 0.28s var(--ov-ease), border-color 0.28s var(--ov-ease);
 }
 
 body.overlay-active .overlay-frame {
@@ -39,8 +67,18 @@ body.overlay-active .overlay-frame {
 }
 
 body.overlay-paused .overlay-frame {
-  border-color: rgba(245, 158, 11, 0.45);
-  box-shadow: inset 0 0 28px rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.42);
+  box-shadow: inset 0 0 36px rgba(251, 191, 36, 0.11);
+}
+
+body.overlay-done .overlay-frame {
+  border-color: rgba(52, 211, 153, 0.40);
+  box-shadow: inset 0 0 36px rgba(52, 211, 153, 0.10);
+}
+
+body.overlay-aborted .overlay-frame {
+  border-color: rgba(248, 113, 113, 0.46);
+  box-shadow: inset 0 0 36px rgba(248, 113, 113, 0.12);
 }
 
 .trail-canvas {
@@ -50,68 +88,178 @@ body.overlay-paused .overlay-frame {
   height: 100vh;
 }
 
-/* ── Top Status HUD Pill ── */
+/* ── Top Status HUD Pill (Frosted Obsidian Glass + State Morphing) ── */
 .hud-pill {
+  --hud-accent: var(--ov-sky);
+  --hud-tint: rgba(56, 189, 248, 0.14);
   position: fixed;
-  top: 14px;
+  top: 16px;
   left: 50%;
-  transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 15px;
+  gap: 9px;
+  padding: 7px 14px 7px 13px;
   border-radius: 999px;
-  background: rgba(10, 13, 20, 0.88);
-  backdrop-filter: blur(20px) saturate(140%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 32px rgba(0, 0, 0, 0.52), 0 0 18px rgba(56, 189, 248, 0.16);
-  color: #f3f5f9;
+  background: var(--ov-bg);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid color-mix(in srgb, var(--hud-accent) 26%, var(--ov-border));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.10),
+    0 14px 36px rgba(0, 0, 0, 0.56),
+    0 0 22px var(--hud-tint);
+  color: var(--ov-text);
   font-size: 12px;
   z-index: 20;
+  opacity: 0;
+  transform: translate3d(-50%, -14px, 0) scale(0.94);
+  will-change: transform, opacity;
+  transition:
+    transform 0.38s var(--ov-spring),
+    opacity 0.24s var(--ov-ease),
+    border-color 0.30s var(--ov-ease),
+    background-color 0.30s var(--ov-ease);
 }
 
+.hud-pill.is-visible {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0) scale(1);
+}
+
+/* Subtle top specular sheen overlay */
+.hud-pill::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0) 52%
+  );
+  pointer-events: none;
+}
+
+/* State-reactive morph palettes */
+.hud-pill.state-idle {
+  --hud-accent: #94a3b8;
+  --hud-tint: rgba(148, 163, 184, 0.10);
+}
+.hud-pill.state-moving {
+  --hud-accent: var(--ov-sky);
+  --hud-tint: rgba(56, 189, 248, 0.18);
+}
+.hud-pill.state-clicking {
+  --hud-accent: var(--ov-cyan);
+  --hud-tint: rgba(34, 211, 238, 0.24);
+}
+.hud-pill.state-typing {
+  --hud-accent: var(--ov-indigo);
+  --hud-tint: rgba(129, 140, 248, 0.20);
+}
+.hud-pill.state-thinking {
+  --hud-accent: #6366f1;
+  --hud-tint: rgba(99, 102, 241, 0.22);
+}
+.hud-pill.state-done {
+  --hud-accent: var(--ov-emerald);
+  --hud-tint: rgba(52, 211, 153, 0.22);
+}
 .hud-pill.state-paused {
-  border-color: rgba(245, 158, 11, 0.6);
+  --hud-accent: var(--ov-amber);
+  --hud-tint: rgba(251, 191, 36, 0.20);
 }
-
 .hud-pill.state-aborted {
-  border-color: rgba(239, 68, 68, 0.7);
+  --hud-accent: var(--ov-red);
+  --hud-tint: rgba(248, 113, 113, 0.22);
 }
 
+/* State Indicator Dot + Morphing Ring */
 .hud-dot {
-  width: 8px;
-  height: 8px;
+  position: relative;
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
   border-radius: 50%;
-  background: #22d3ee;
-  box-shadow: 0 0 10px #22d3ee;
-  animation: hudPulse 1.2s ease-in-out infinite;
+  background: var(--hud-accent);
+  box-shadow: 0 0 10px var(--hud-accent);
+  will-change: transform, opacity;
+  transition: background-color 0.26s ease, box-shadow 0.26s ease, transform 0.28s var(--ov-spring);
 }
 
-.hud-pill.state-paused .hud-dot {
-  background: #f59e0b;
-  box-shadow: 0 0 10px #f59e0b;
+.hud-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--hud-accent);
+  opacity: 0;
+  transform: scale(0.8);
+  will-change: transform, opacity;
+}
+
+.hud-pill.state-idle .hud-dot {
+  animation: hudBreath 2.4s ease-in-out infinite;
+}
+
+.hud-pill.state-moving .hud-dot {
+  animation: hudMovingPulse 1.05s ease-in-out infinite;
+}
+.hud-pill.state-moving .hud-dot::after {
+  animation: hudRingSweep 1.05s var(--ov-ease) infinite;
+}
+
+.hud-pill.state-clicking .hud-dot {
+  animation: hudClickFlash 0.55s var(--ov-ease) infinite;
+}
+.hud-pill.state-clicking .hud-dot::after {
+  animation: hudRingSweep 0.55s var(--ov-ease) infinite;
+}
+
+.hud-pill.state-typing .hud-dot {
+  animation: hudTypeCadence 0.72s steps(2, end) infinite;
+}
+
+.hud-pill.state-thinking .hud-dot {
+  animation: hudBreath 1.4s ease-in-out infinite;
+}
+.hud-pill.state-thinking .hud-dot::after {
+  border-color: transparent;
+  border-top-color: var(--ov-cyan);
+  border-right-color: var(--ov-indigo);
+  opacity: 0.95;
+  transform: scale(1);
+  animation: hudOrbit 0.9s linear infinite;
+}
+
+.hud-pill.state-done .hud-dot {
+  transform: scale(1.08);
   animation: none;
 }
+.hud-pill.state-done .hud-dot::after {
+  animation: hudDoneFlash 0.45s var(--ov-ease) 1 forwards;
+}
 
+.hud-pill.state-paused .hud-dot,
 .hud-pill.state-aborted .hud-dot {
-  background: #ef4444;
-  box-shadow: 0 0 10px #ef4444;
   animation: none;
 }
 
 .hud-state {
   font-weight: 800;
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  color: #67e8f9;
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--hud-accent) 72%, #ffffff);
+  white-space: nowrap;
+  transition: color 0.24s ease;
 }
 
-.hud-pill.state-paused .hud-state {
-  color: #fcd34d;
-}
-
-.hud-pill.state-aborted .hud-state {
-  color: #fca5a5;
+.hud-sep {
+  width: 1px;
+  height: 12px;
+  background: rgba(255, 255, 255, 0.14);
+  flex-shrink: 0;
 }
 
 .hud-msg {
@@ -120,86 +268,219 @@ body.overlay-paused .overlay-frame {
   overflow: hidden;
   text-overflow: ellipsis;
   color: #e2e8f0;
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 .hud-speed {
   font-size: 10px;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(99, 102, 241, 0.24);
+  background: rgba(99, 102, 241, 0.22);
+  border: 1px solid rgba(129, 140, 248, 0.28);
   color: #c7d2fe;
   text-transform: uppercase;
   font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 .hud-kbd {
   font-size: 10px;
   padding: 2px 7px;
-  border-radius: 6px;
-  background: rgba(239, 68, 68, 0.16);
-  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 999px;
+  background: rgba(248, 113, 113, 0.13);
+  border: 1px solid rgba(248, 113, 113, 0.32);
   color: #fecaca;
   font-weight: 600;
+  white-space: nowrap;
 }
 
-/* ── Target Highlight Box ── */
+/* ── Target Highlight Bounding Box ── */
 .target-box {
   --hl-color: #22d3ee;
+  --tx: 0px;
+  --ty: 0px;
   position: fixed;
-  border: 2px solid var(--hl-color);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--hl-color) 10%, transparent);
-  box-shadow: 0 0 20px color-mix(in srgb, var(--hl-color) 38%, transparent);
+  top: 0;
+  left: 0;
+  border: 1.5px solid color-mix(in srgb, var(--hl-color) 82%, #ffffff);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--hl-color) 9%, transparent);
   z-index: 15;
-  animation: targetPulse 0.85s ease-out infinite;
+  opacity: 0;
+  transform: translate3d(var(--tx), var(--ty), 0) scale(1.07);
+  will-change: transform, opacity;
+  transition:
+    transform 0.30s var(--ov-spring),
+    opacity 0.20s var(--ov-ease),
+    width 0.24s var(--ov-ease),
+    height 0.24s var(--ov-ease),
+    border-color 0.22s ease;
+}
+
+.target-box.is-visible {
+  opacity: 1;
+  transform: translate3d(var(--tx), var(--ty), 0) scale(1);
+}
+
+/* Separate GPU-composited glow halo layer (animates opacity/transform only) */
+.target-glow {
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  box-shadow:
+    0 0 24px color-mix(in srgb, var(--hl-color) 46%, transparent),
+    inset 0 0 16px color-mix(in srgb, var(--hl-color) 18%, transparent);
+  opacity: 0.55;
+  will-change: transform, opacity;
+}
+
+.target-box.is-visible .target-glow {
+  animation: targetGlowPulse 1.35s ease-in-out infinite;
 }
 
 .target-box .corner {
   position: absolute;
-  width: 9px;
-  height: 9px;
-  border-color: var(--hl-color);
+  width: 11px;
+  height: 11px;
+  border-color: color-mix(in srgb, var(--hl-color) 70%, #ffffff);
   border-style: solid;
+  will-change: transform, opacity;
 }
-.target-box .corner.tl { top: -3px; left: -3px; border-width: 2px 0 0 2px; border-radius: 3px 0 0 0; }
-.target-box .corner.tr { top: -3px; right: -3px; border-width: 2px 2px 0 0; border-radius: 0 3px 0 0; }
-.target-box .corner.bl { bottom: -3px; left: -3px; border-width: 0 0 2px 2px; border-radius: 0 0 0 3px; }
-.target-box .corner.br { bottom: -3px; right: -3px; border-width: 0 2px 2px 0; border-radius: 0 0 3px 0; }
+
+.target-box .corner.tl {
+  top: -4px;
+  left: -4px;
+  border-width: 2.5px 0 0 2.5px;
+  border-radius: 4px 0 0 0;
+  --cx-off: -4px;
+  --cy-off: -4px;
+}
+.target-box .corner.tr {
+  top: -4px;
+  right: -4px;
+  border-width: 2.5px 2.5px 0 0;
+  border-radius: 0 4px 0 0;
+  --cx-off: 4px;
+  --cy-off: -4px;
+}
+.target-box .corner.bl {
+  bottom: -4px;
+  left: -4px;
+  border-width: 0 0 2.5px 2.5px;
+  border-radius: 0 0 0 4px;
+  --cx-off: -4px;
+  --cy-off: 4px;
+}
+.target-box .corner.br {
+  bottom: -4px;
+  right: -4px;
+  border-width: 0 2.5px 2.5px 0;
+  border-radius: 0 0 4px 0;
+  --cx-off: 4px;
+  --cy-off: 4px;
+}
+
+.target-box.is-visible .corner {
+  animation: cornerLock 0.34s var(--ov-spring) both;
+}
 
 .target-label {
   position: absolute;
-  top: -22px;
+  top: -27px;
   left: 0;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: rgba(11, 16, 26, 0.92);
-  border: 1px solid var(--hl-color, rgba(34, 211, 238, 0.6));
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--ov-bg-label);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border: 1px solid color-mix(in srgb, var(--hl-color) 55%, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   color: #f8fafc;
   font-size: 10.5px;
   font-weight: 700;
+  letter-spacing: 0.01em;
   white-space: nowrap;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+  will-change: transform, opacity;
+  transition: transform 0.26s var(--ov-spring), opacity 0.2s var(--ov-ease);
 }
+
+.target-box.is-visible .target-label {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.target-box.label-bottom .target-label {
+  top: calc(100% + 7px);
+  transform: translate3d(0, -4px, 0);
+}
+
+.target-box.is-visible.label-bottom .target-label {
+  transform: translate3d(0, 0, 0);
+}
+
 .target-label:empty {
   display: none;
 }
 
-/* ── Synthetic Cursor Reticle ── */
+/* ── Synthetic Cursor Reticle + Click Ripple ── */
 .cursor-reticle {
+  --reticle-color: var(--ov-cyan);
   position: fixed;
-  width: 28px;
-  height: 28px;
-  margin-left: -14px;
-  margin-top: -14px;
+  top: 0;
+  left: 0;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  margin-top: -16px;
   z-index: 18;
-  transition: left 0.03s linear, top 0.03s linear;
+  opacity: 0;
+  will-change: transform, opacity;
+  transition: opacity 0.16s var(--ov-ease);
+}
+
+.cursor-reticle.is-visible {
+  opacity: 1;
+}
+
+.cursor-reticle.btn-right {
+  --reticle-color: var(--ov-indigo);
+}
+
+.cursor-reticle.btn-middle {
+  --reticle-color: var(--ov-amber);
+}
+
+.reticle-halo {
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--reticle-color) 28%, transparent) 0%,
+    transparent 70%
+  );
+  opacity: 0.75;
+  will-change: transform, opacity;
+}
+
+.cursor-reticle.is-visible .reticle-halo {
+  animation: reticleBreath 1.8s ease-in-out infinite;
 }
 
 .reticle-outer {
   position: absolute;
-  inset: 0;
+  inset: 2px;
   border-radius: 50%;
-  border: 2px solid rgba(34, 211, 238, 0.92);
-  box-shadow: 0 0 14px rgba(34, 211, 238, 0.6);
+  border: 1.75px solid color-mix(in srgb, var(--reticle-color) 88%, #ffffff);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--reticle-color) 55%, transparent);
+  will-change: transform, opacity;
+  transition: transform 0.22s var(--ov-spring), border-color 0.18s ease;
 }
 
 .reticle-inner {
@@ -212,33 +493,149 @@ body.overlay-paused .overlay-frame {
   margin-top: -3px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: 0 0 8px #22d3ee;
+  box-shadow: 0 0 10px var(--reticle-color);
+  will-change: transform;
+  transition: transform 0.16s var(--ov-spring);
 }
 
-.click-ripple {
+.cursor-reticle.clicking .reticle-outer {
+  animation: reticlePress 0.32s var(--ov-spring);
+}
+
+.cursor-reticle.clicking .reticle-inner {
+  transform: scale(1.35);
+}
+
+.click-ripple,
+.click-ripple-echo {
   position: absolute;
   inset: -6px;
   border-radius: 50%;
-  border: 2px solid #22d3ee;
+  border: 2px solid var(--reticle-color);
   opacity: 0;
+  transform: scale(0.35);
+  will-change: transform, opacity;
+}
+
+.click-ripple-echo {
+  border-width: 1.5px;
+  border-color: color-mix(in srgb, var(--reticle-color) 65%, #ffffff);
 }
 
 .cursor-reticle.clicking .click-ripple {
-  animation: clickRipple 0.42s ease-out forwards;
+  animation: clickRipple 0.46s var(--ov-ease) forwards;
 }
 
-@keyframes hudPulse {
+.cursor-reticle.clicking .click-ripple-echo {
+  animation: clickRippleEcho 0.56s var(--ov-ease) 0.07s forwards;
+}
+
+/* ── GPU-Composited Keyframes (transform + opacity only) ── */
+@keyframes hudBreath {
   0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
+  50% { opacity: 0.52; transform: scale(0.84); }
 }
 
-@keyframes targetPulse {
-  0% { box-shadow: 0 0 12px color-mix(in srgb, var(--hl-color) 35%, transparent); }
-  50% { box-shadow: 0 0 24px color-mix(in srgb, var(--hl-color) 65%, transparent); }
-  100% { box-shadow: 0 0 12px color-mix(in srgb, var(--hl-color) 35%, transparent); }
+@keyframes hudMovingPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.72; transform: scale(1.16); }
+}
+
+@keyframes hudClickFlash {
+  0% { opacity: 1; transform: scale(1.28); }
+  60% { opacity: 0.75; transform: scale(0.88); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes hudTypeCadence {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.32; transform: scale(0.78); }
+}
+
+@keyframes hudOrbit {
+  0% { transform: scale(1.05) rotate(0deg); }
+  100% { transform: scale(1.05) rotate(360deg); }
+}
+
+@keyframes hudRingSweep {
+  0% { transform: scale(0.75); opacity: 0.85; }
+  100% { transform: scale(2.1); opacity: 0; }
+}
+
+@keyframes hudDoneFlash {
+  0% { transform: scale(0.75); opacity: 0.9; }
+  100% { transform: scale(2.3); opacity: 0; }
+}
+
+@keyframes targetGlowPulse {
+  0%, 100% { opacity: 0.52; transform: scale(1); }
+  50% { opacity: 0.95; transform: scale(1.012); }
+}
+
+@keyframes cornerLock {
+  0% {
+    opacity: 0;
+    transform: translate3d(var(--cx-off, 0px), var(--cy-off, 0px), 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes reticleBreath {
+  0%, 100% { opacity: 0.65; transform: scale(0.95); }
+  50% { opacity: 1; transform: scale(1.12); }
+}
+
+@keyframes reticlePress {
+  0% { transform: scale(1); }
+  35% { transform: scale(0.76); }
+  100% { transform: scale(1); }
 }
 
 @keyframes clickRipple {
-  0% { transform: scale(0.5); opacity: 0.95; }
-  100% { transform: scale(2.1); opacity: 0; }
+  0% { transform: scale(0.35); opacity: 0.95; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+@keyframes clickRippleEcho {
+  0% { transform: scale(0.45); opacity: 0.6; }
+  100% { transform: scale(2.9); opacity: 0; }
+}
+
+/* ── Reduced Motion Accessibility ── */
+@media (prefers-reduced-motion: reduce) {
+  .overlay-frame,
+  .hud-pill,
+  .hud-dot,
+  .hud-state,
+  .target-box,
+  .target-label,
+  .cursor-reticle,
+  .reticle-outer,
+  .reticle-inner {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+
+  .hud-pill,
+  .target-box {
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+
+  .target-box {
+    transform: translate3d(var(--tx), var(--ty), 0) scale(1);
+  }
+
+  .hud-dot,
+  .hud-dot::after,
+  .target-glow,
+  .target-box .corner,
+  .reticle-halo,
+  .reticle-outer,
+  .click-ripple,
+  .click-ripple-echo {
+    animation: none !important;
+  }
 }

@@ -5,6 +5,25 @@ window.AegisCompanion = window.AegisCompanion || {};
 
 window.AegisCompanion.createUiController = function createUiController(ctx) {
   const { dom, state, callbacks } = ctx;
+  let smoothedLevel = 0;
+
+  // Inject compact mini waveform inside pill status row (preserves all existing DOM IDs)
+  const pillStatusRow = dom.pillStatusLabel?.parentElement;
+  if (pillStatusRow && !pillStatusRow.querySelector(".c-waveform")) {
+    const wf = document.createElement("span");
+    wf.className = "c-waveform";
+    wf.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 4; i++) {
+      const bar = document.createElement("span");
+      bar.className = "c-wave-bar";
+      wf.appendChild(bar);
+    }
+    if (dom.pillWakeTag && dom.pillWakeTag.parentElement === pillStatusRow) {
+      pillStatusRow.insertBefore(wf, dom.pillWakeTag);
+    } else {
+      pillStatusRow.appendChild(wf);
+    }
+  }
 
   async function setUiState(nextState) {
     state.uiState = nextState;
@@ -34,7 +53,7 @@ window.AegisCompanion.createUiController = function createUiController(ctx) {
     }
 
     if (nextState === "drawer") {
-      callbacks.scrollDrawerToBottom();
+      callbacks.scrollDrawerToBottom(true);
     }
   }
 
@@ -49,6 +68,18 @@ window.AegisCompanion.createUiController = function createUiController(ctx) {
       "state-speaking",
       "state-alert",
     ];
+    const bodyAiClasses = [
+      "ai-idle",
+      "ai-wake_armed",
+      "ai-listening",
+      "ai-thinking",
+      "ai-executing",
+      "ai-speaking",
+      "ai-alert",
+    ];
+    dom.body.classList.remove(...bodyAiClasses);
+    dom.body.classList.add(`ai-${visualState}`);
+
     for (const el of [dom.orbButton, dom.pillOrbBtn]) {
       el.classList.remove(...classes);
       el.classList.add(`state-${visualState}`);
@@ -98,15 +129,21 @@ window.AegisCompanion.createUiController = function createUiController(ctx) {
   }
 
   function updateLevelRings(level) {
-    const scale = 1 + Math.min(0.35, level * 0.45);
-    const alpha = Math.min(0.85, level * 1.1);
+    const raw = Math.max(0, Math.min(1, Number(level) || 0));
+    smoothedLevel = smoothedLevel * 0.55 + raw * 0.45;
+    const scale = 1 + Math.min(0.36, smoothedLevel * 0.48);
+    const alpha = Math.min(0.88, smoothedLevel * 1.15);
     const color = state.aiVisualState === "listening"
-      ? `rgba(16, 185, 129, ${alpha})`
-      : `rgba(34, 211, 238, ${alpha * 0.6})`;
+      ? `rgba(52, 211, 153, ${alpha.toFixed(3)})`
+      : `rgba(56, 189, 248, ${(alpha * 0.65).toFixed(3)})`;
+    const glow = smoothedLevel > 0.04
+      ? `0 0 ${Math.round(6 + smoothedLevel * 16)}px ${color}`
+      : "none";
     for (const ring of [dom.orbLevelRing, dom.pillLevelRing]) {
       if (!ring) continue;
-      ring.style.transform = `scale(${scale.toFixed(2)})`;
+      ring.style.transform = `scale(${scale.toFixed(3)})`;
       ring.style.borderColor = color;
+      ring.style.boxShadow = glow;
     }
   }
 

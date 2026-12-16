@@ -17,6 +17,8 @@
   --c-amber: #fbbf24;
   --c-red: #f87171;
   --c-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --c-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+  --c-smooth: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 * {
@@ -24,6 +26,11 @@
   margin: 0;
   padding: 0;
   user-select: none;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(7, 10, 16, 0.92), 0 0 0 3.5px rgba(129, 140, 248, 0.58);
 }
 
 html, body {
@@ -64,6 +71,7 @@ body.anchor-top .companion-root {
   height: 100%;
   align-items: center;
   justify-content: center;
+  animation: orbReveal 0.26s var(--c-spring) both;
 }
 
 body.state-orb .orb-view {
@@ -81,17 +89,20 @@ body.state-orb .alert-view {
   height: 54px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: radial-gradient(circle at 30% 25%, #1d2436, #070a10 85%);
+  background: radial-gradient(circle at 30% 25%, #1e273d, #070a10 85%);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 28px rgba(0, 0, 0, 0.55), 0 0 20px rgba(99, 102, 241, 0.22);
-  transition: transform 0.2s var(--c-ease), box-shadow 0.22s var(--c-ease), border-color 0.22s var(--c-ease);
+  transition: transform 0.2s var(--c-spring), box-shadow 0.26s var(--c-ease), border-color 0.24s var(--c-ease);
 }
 .orb-core:hover, .pill-orb:hover {
-  transform: scale(1.04);
-  border-color: rgba(255, 255, 255, 0.28);
+  transform: scale(1.055);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.orb-core:active, .pill-orb:active {
+  transform: scale(0.94);
 }
 
 .pill-orb {
@@ -105,6 +116,7 @@ body.state-orb .alert-view {
   height: 25px;
   z-index: 2;
   pointer-events: none;
+  transition: transform 0.25s var(--c-spring), filter 0.25s var(--c-ease);
 }
 
 .pill-logo {
@@ -112,6 +124,7 @@ body.state-orb .alert-view {
   height: 21px;
   z-index: 2;
   pointer-events: none;
+  transition: transform 0.25s var(--c-spring), filter 0.25s var(--c-ease);
 }
 
 .orb-ring {
@@ -120,6 +133,7 @@ body.state-orb .alert-view {
   border-radius: 50%;
   border: 1.5px solid transparent;
   pointer-events: none;
+  transition: border-color 0.24s var(--c-ease), opacity 0.24s var(--c-ease);
 }
 
 .orb-level-ring {
@@ -129,27 +143,44 @@ body.state-orb .alert-view {
   border: 2px solid rgba(56, 189, 248, 0);
   transform: scale(1);
   pointer-events: none;
-  transition: transform 0.06s linear;
+  transition: transform 0.08s ease-out, border-color 0.12s ease-out, box-shadow 0.12s ease-out;
+}
+
+.state-idle {
+  animation: orbIdleBreathe 4.2s ease-in-out infinite;
+}
+.state-idle .orb-ring {
+  border-color: rgba(99, 102, 241, 0.18);
+  animation: idleRingBreathe 4.2s ease-in-out infinite;
 }
 
 .state-wake_armed {
   border-color: rgba(56, 189, 248, 0.55);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 18px rgba(56, 189, 248, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 0 20px rgba(56, 189, 248, 0.24);
+  animation: orbIdleBreathe 3.4s ease-in-out infinite;
+}
+.state-wake_armed .orb-ring {
+  border-color: rgba(56, 189, 248, 0.36);
+  animation: wakeRadar 2.8s var(--c-ease) infinite;
 }
 
 .state-listening {
   border-color: var(--c-green);
-  box-shadow: 0 0 24px rgba(52, 211, 153, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 0 26px rgba(52, 211, 153, 0.48);
+  animation: listenCorePulse 1.5s ease-in-out infinite;
 }
 .state-listening .orb-ring {
-  border-color: rgba(52, 211, 153, 0.65);
-  animation: pulseRing 1.3s ease-out infinite;
+  border-color: rgba(52, 211, 153, 0.72);
+  animation: listenRipple 1.45s var(--c-ease) infinite;
 }
 
 .state-thinking, .state-executing {
-  border-color: var(--c-accent);
+  border-color: rgba(99, 102, 241, 0.78);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 24px rgba(99, 102, 241, 0.4);
+  animation: thinkCorePulse 1.8s ease-in-out infinite;
 }
 .state-thinking .orb-ring, .state-executing .orb-ring {
+  border-color: rgba(99, 102, 241, 0.14);
   border-top-color: var(--c-cyan);
   border-right-color: var(--c-accent);
   animation: spinRing 0.9s linear infinite;
@@ -157,16 +188,25 @@ body.state-orb .alert-view {
 
 .state-speaking {
   border-color: #60a5fa;
-  box-shadow: 0 0 24px rgba(96, 165, 250, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 0 28px rgba(96, 165, 250, 0.52);
+  animation: speakCorePulse 1.05s ease-in-out infinite;
 }
 .state-speaking .orb-ring {
-  border-color: rgba(96, 165, 250, 0.65);
-  animation: pulseRing 0.9s ease-in-out infinite;
+  border-color: rgba(96, 165, 250, 0.72);
+  animation: speakWave 1.05s ease-in-out infinite;
+}
+.state-speaking .orb-logo, .state-speaking .pill-logo {
+  filter: drop-shadow(0 0 6px rgba(96, 165, 250, 0.65));
 }
 
 .state-alert {
   border-color: var(--c-amber);
   box-shadow: 0 0 24px rgba(251, 191, 36, 0.5);
+  animation: alertBreathe 1.4s ease-in-out infinite;
+}
+.state-alert .orb-ring {
+  border-color: rgba(251, 191, 36, 0.65);
+  animation: listenRipple 1.4s var(--c-ease) infinite;
 }
 
 .orb-badge {
@@ -185,6 +225,7 @@ body.state-orb .alert-view {
   align-items: center;
   justify-content: center;
   z-index: 3;
+  animation: badgePop 0.28s var(--c-spring) both;
 }
 
 /* ── Active Voice Pill ── */
@@ -200,10 +241,12 @@ body.state-orb .alert-view {
   align-items: center;
   gap: 9px;
   cursor: grab;
-  transition: border-color 0.2s var(--c-ease);
+  animation: pillReveal 0.26s var(--c-spring) both;
+  transition: border-color 0.2s var(--c-ease), box-shadow 0.22s var(--c-ease);
 }
 .pill-view:hover {
   border-color: var(--c-border-strong);
+  box-shadow: inset 0 1px 0 var(--c-highlight), 0 12px 32px rgba(0, 0, 0, 0.52);
 }
 .pill-view:active {
   cursor: grabbing;
@@ -215,11 +258,14 @@ body.state-orb .alert-view {
   cursor: pointer;
   padding: 3px 6px;
   border-radius: 10px;
-  transition: background 0.16s;
+  transition: background 0.16s var(--c-ease), transform 0.14s var(--c-spring);
 }
 
 .pill-center:hover {
   background: rgba(255, 255, 255, 0.045);
+}
+.pill-center:active {
+  transform: scale(0.985);
 }
 
 .pill-status-row {
@@ -233,7 +279,32 @@ body.state-orb .alert-view {
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--c-text);
+  transition: color 0.2s var(--c-ease);
 }
+
+.c-waveform {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+  margin-left: 2px;
+}
+body.ai-listening .c-waveform,
+body.ai-speaking .c-waveform {
+  display: inline-flex;
+}
+.c-wave-bar {
+  width: 2px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--c-cyan);
+  animation: cWaveBounce 0.9s ease-in-out infinite;
+}
+.c-wave-bar:nth-child(2) { animation-delay: 0.14s; height: 9px; }
+.c-wave-bar:nth-child(3) { animation-delay: 0.28s; height: 11px; }
+.c-wave-bar:nth-child(4) { animation-delay: 0.18s; height: 7px; }
+body.ai-listening .c-wave-bar { background: var(--c-green); }
+body.ai-speaking .c-wave-bar { background: #60a5fa; animation-duration: 0.65s; }
 
 .pill-wake-tag {
   font-size: 9.5px;
@@ -255,6 +326,16 @@ body.state-orb .alert-view {
   overflow: hidden;
   text-overflow: ellipsis;
   margin-top: 2px;
+  transition: color 0.2s var(--c-ease);
+}
+body.ai-thinking .pill-subtext,
+body.ai-executing .pill-subtext {
+  background: linear-gradient(90deg, var(--c-muted) 0%, #e2e8f0 46%, var(--c-cyan) 50%, #e2e8f0 54%, var(--c-muted) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: pillTextShimmer 2s linear infinite;
 }
 
 .pill-controls {
@@ -275,13 +356,16 @@ body.state-orb .alert-view {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.16s var(--c-ease);
+  transition: transform 0.13s var(--c-spring), background 0.16s var(--c-ease), color 0.16s var(--c-ease), border-color 0.16s var(--c-ease);
 }
 
 .c-icon-btn:hover {
   color: var(--c-text);
   background: rgba(255, 255, 255, 0.10);
   border-color: var(--c-border);
+}
+.c-icon-btn:active {
+  transform: scale(0.91);
 }
 
 .c-icon-btn.active {
@@ -332,6 +416,7 @@ body.state-orb .alert-view {
   padding: 6px 11px;
   background: rgba(56, 189, 248, 0.07);
   border-top: 1px solid rgba(56, 189, 248, 0.22);
+  animation: execBarIn 0.22s var(--c-spring) both;
 }
 
 .exec-control-label {
@@ -359,7 +444,12 @@ body.state-orb .alert-view {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: drawerReveal 0.2s var(--c-ease);
+  transform-origin: bottom center;
+  animation: drawerRevealUp 0.26s var(--c-spring) both;
+}
+body.anchor-top .drawer-view {
+  transform-origin: top center;
+  animation-name: drawerRevealDown;
 }
 
 .drawer-header {
@@ -418,14 +508,24 @@ body.state-orb .alert-view {
   flex-direction: column;
   gap: 9px;
   user-select: text;
+  scroll-behavior: smooth;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
 }
 
 .drawer-messages::-webkit-scrollbar {
-  width: 4px;
+  width: 5px;
+}
+.drawer-messages::-webkit-scrollbar-track {
+  background: transparent;
 }
 .drawer-messages::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.14);
   border-radius: 999px;
+  transition: background 0.18s;
+}
+.drawer-messages::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
 }
 
 .d-msg {
@@ -435,6 +535,22 @@ body.state-orb .alert-view {
   line-height: 1.48;
   word-break: break-word;
   user-select: text;
+  transition: border-color 0.18s var(--c-ease), background 0.18s var(--c-ease);
+}
+.d-msg.d-msg-enter {
+  animation: dMsgIn 0.24s var(--c-spring) both;
+  animation-delay: var(--stagger-delay, 0ms);
+}
+.d-msg.d-msg-streaming::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 12px;
+  margin-left: 4px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: var(--c-cyan);
+  animation: caretBlink 0.85s ease-in-out infinite;
 }
 
 .d-msg.user {
@@ -491,11 +607,15 @@ body.state-orb .alert-view {
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+  transition: transform 0.13s var(--c-spring), background 0.15s var(--c-ease), border-color 0.15s var(--c-ease), box-shadow 0.16s var(--c-ease);
 }
 .d-btn:hover {
   background: rgba(255, 255, 255, 0.09);
   border-color: var(--c-border-strong);
+  transform: translateY(-0.5px);
+}
+.d-btn:active {
+  transform: scale(0.95);
 }
 .d-btn.primary {
   background: var(--c-text);
@@ -504,11 +624,16 @@ body.state-orb .alert-view {
 }
 .d-btn.primary:hover {
   background: #ffffff;
+  box-shadow: 0 3px 12px rgba(255, 255, 255, 0.18);
 }
 .d-btn.danger {
   background: rgba(248, 113, 113, 0.18);
   border-color: rgba(248, 113, 113, 0.42);
   color: #fecaca;
+}
+.d-btn.danger:hover {
+  background: rgba(248, 113, 113, 0.28);
+  border-color: rgba(248, 113, 113, 0.65);
 }
 
 .drawer-mode-bar {
@@ -570,15 +695,19 @@ body.state-orb .alert-view {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s;
+  transition: transform 0.13s var(--c-spring), background 0.15s var(--c-ease), border-color 0.15s var(--c-ease), box-shadow 0.16s var(--c-ease);
 }
 .c-mic-btn:hover {
   background: rgba(255, 255, 255, 0.11);
+}
+.c-mic-btn:active, .c-send-btn:active {
+  transform: scale(0.92);
 }
 .c-mic-btn.active {
   background: rgba(52, 211, 153, 0.22);
   border-color: var(--c-green);
   color: var(--c-green);
+  box-shadow: 0 0 12px rgba(52, 211, 153, 0.25);
 }
 .c-send-btn {
   background: var(--c-text);
@@ -587,6 +716,7 @@ body.state-orb .alert-view {
 }
 .c-send-btn:hover {
   background: #ffffff;
+  transform: translateY(-0.5px);
 }
 
 /* ── Proactive Wake-Up Alert Card ── */
@@ -600,7 +730,12 @@ body.state-orb .alert-view {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  animation: drawerReveal 0.2s var(--c-ease);
+  transform-origin: bottom center;
+  animation: drawerRevealUp 0.26s var(--c-spring) both;
+}
+body.anchor-top .alert-view {
+  transform-origin: top center;
+  animation-name: drawerRevealDown;
 }
 
 .alert-view.risk-destructive, .alert-view.risk-system_mutation {
@@ -651,6 +786,15 @@ body.state-orb .alert-view {
   max-height: 54px;
   overflow-y: auto;
   overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+.alert-body::-webkit-scrollbar {
+  width: 4px;
+}
+.alert-body::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
 }
 
 .alert-voice-hint {
@@ -663,10 +807,66 @@ body.state-orb .alert-view {
   gap: 6px;
 }
 
-@keyframes pulseRing {
-  0% { transform: scale(0.95); opacity: 0.9; }
-  70% { transform: scale(1.22); opacity: 0.15; }
-  100% { transform: scale(0.95); opacity: 0.9; }
+@keyframes orbIdleBreathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.028); }
+}
+
+@keyframes idleRingBreathe {
+  0%, 100% { transform: scale(0.98); opacity: 0.35; }
+  50% { transform: scale(1.06); opacity: 0.7; }
+}
+
+@keyframes wakeRadar {
+  0% { transform: scale(0.95); opacity: 0.72; }
+  75% { transform: scale(1.18); opacity: 0.08; }
+  100% { transform: scale(1.22); opacity: 0; }
+}
+
+@keyframes listenCorePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+
+@keyframes listenRipple {
+  0% { transform: scale(0.94); opacity: 0.85; }
+  75% { transform: scale(1.26); opacity: 0.08; }
+  100% { transform: scale(1.3); opacity: 0; }
+}
+
+@keyframes thinkCorePulse {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 18px rgba(99, 102, 241, 0.32); }
+  50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 0 30px rgba(56, 189, 248, 0.45); }
+}
+
+@keyframes speakCorePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.055); }
+}
+
+@keyframes speakWave {
+  0%, 100% { transform: scale(0.96); opacity: 0.85; }
+  50% { transform: scale(1.16); opacity: 0.25; }
+}
+
+@keyframes alertBreathe {
+  0%, 100% { box-shadow: 0 0 18px rgba(251, 191, 36, 0.4); }
+  50% { box-shadow: 0 0 28px rgba(251, 191, 36, 0.65); }
+}
+
+@keyframes badgePop {
+  from { opacity: 0; transform: scale(0.55); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes cWaveBounce {
+  0%, 100% { transform: scaleY(0.35); opacity: 0.65; }
+  50% { transform: scaleY(1.08); opacity: 1; }
+}
+
+@keyframes pillTextShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -20% 0; }
 }
 
 @keyframes spinRing {
@@ -674,11 +874,52 @@ body.state-orb .alert-view {
   to { transform: rotate(360deg); }
 }
 
-@keyframes drawerReveal {
-  from { opacity: 0; transform: translateY(6px); }
+@keyframes orbReveal {
+  from { opacity: 0; transform: scale(0.84); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes pillReveal {
+  from { opacity: 0; transform: translateY(6px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes drawerRevealUp {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes drawerRevealDown {
+  from { opacity: 0; transform: translateY(-10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes execBarIn {
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes dMsgIn {
+  from { opacity: 0; transform: translateY(7px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes caretBlink {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.25; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  .drawer-messages { scroll-behavior: auto !important; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  body.ai-thinking .pill-subtext,
+  body.ai-executing .pill-subtext {
+    -webkit-text-fill-color: var(--c-muted);
+    color: var(--c-muted);
+    background: none;
+  }
 }

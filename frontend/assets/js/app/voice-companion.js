@@ -376,6 +376,24 @@ async function recordWakeNoise() {
 
 // Wire Voice Feedback Toggle & Companion Studio
 document.addEventListener("DOMContentLoaded", () => {
+    const hudStatus = document.querySelector("#jarvisVoiceHudStrip .hud-voice-status");
+    if (hudStatus && !hudStatus.querySelector(".voice-waveform")) {
+        const wf = document.createElement("span");
+        wf.className = "voice-waveform";
+        wf.setAttribute("aria-hidden", "true");
+        for (let i = 0; i < 5; i++) {
+            const bar = document.createElement("span");
+            bar.className = "wave-bar";
+            wf.appendChild(bar);
+        }
+        const orb = document.getElementById("hudVoiceOrb");
+        if (orb && orb.nextSibling) {
+            hudStatus.insertBefore(wf, orb.nextSibling);
+        } else {
+            hudStatus.appendChild(wf);
+        }
+    }
+
     const toggleBtn = document.getElementById("jarvisVoiceToggle");
     const contBtn = document.getElementById("jarvisContinuousMicBtn");
     const cmpBtn = document.getElementById("companionModeBtn");

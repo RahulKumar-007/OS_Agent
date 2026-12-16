@@ -192,10 +192,11 @@
     } else if (t === "chat_token") {
       ui.setVisualStatus("thinking", "Responding…");
       if (streamingMsgIdx < 0 || !state.messages[streamingMsgIdx]) {
-        state.messages.push({ kind: "agent", text: msg.content || "" });
+        state.messages.push({ kind: "agent", text: msg.content || "", streaming: true });
         streamingMsgIdx = state.messages.length - 1;
       } else {
         state.messages[streamingMsgIdx].text += msg.content || "";
+        state.messages[streamingMsgIdx].streaming = true;
       }
       drawer.renderMessages();
     } else if (t === "chat_complete") {
@@ -205,8 +206,9 @@
       conversationId = msg.conversation_id || conversationId;
       if (streamingMsgIdx >= 0 && state.messages[streamingMsgIdx]) {
         state.messages[streamingMsgIdx].text = msg.reply || state.messages[streamingMsgIdx].text;
+        state.messages[streamingMsgIdx].streaming = false;
       } else {
-        state.messages.push({ kind: "agent", text: msg.reply || "" });
+        state.messages.push({ kind: "agent", text: msg.reply || "", streaming: false });
       }
       streamingMsgIdx = -1;
       drawer.renderMessages();
@@ -283,6 +285,7 @@
     } else if (t === "rejected") {
       if (state.pendingAlert?.taskId === msg.task_id) dismissAlert();
       activeTaskId = null;
+      if (streamingMsgIdx >= 0 && state.messages[streamingMsgIdx]) state.messages[streamingMsgIdx].streaming = false;
       streamingMsgIdx = -1;
       ui.setExecControlState(false, false);
       window.aegisDesktop?.setGuiControlActive?.(false);
@@ -291,6 +294,7 @@
       voice.returnToRestingMicMode();
     } else if (t === "cancelled") {
       activeTaskId = null;
+      if (streamingMsgIdx >= 0 && state.messages[streamingMsgIdx]) state.messages[streamingMsgIdx].streaming = false;
       streamingMsgIdx = -1;
       ui.setExecControlState(false, false);
       window.aegisDesktop?.setGuiControlActive?.(false);
@@ -303,6 +307,7 @@
       voice.returnToRestingMicMode();
     } else if (t === "error") {
       activeTaskId = null;
+      if (streamingMsgIdx >= 0 && state.messages[streamingMsgIdx]) state.messages[streamingMsgIdx].streaming = false;
       streamingMsgIdx = -1;
       ui.setExecControlState(false, false);
       window.aegisDesktop?.setGuiControlActive?.(false);

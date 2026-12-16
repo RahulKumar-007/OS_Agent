@@ -9,19 +9,21 @@
 </head>
 <body>
     <div id="overlayRoot" class="overlay-root">
-        <div id="overlayFrame" class="overlay-frame"></div>
+        <div id="overlayFrame" class="overlay-frame" aria-hidden="true"></div>
 
-        <!-- Subtle top status HUD pill -->
-        <div id="hudPill" class="hud-pill hidden">
-            <span id="hudDot" class="hud-dot"></span>
-            <span id="hudState" class="hud-state">ACTIVE</span>
+        <!-- Frosted-glass top status HUD pill -->
+        <div id="hudPill" class="hud-pill state-idle hidden" role="status" aria-live="polite">
+            <span id="hudDot" class="hud-dot" aria-hidden="true"></span>
+            <span id="hudState" class="hud-state">IDLE</span>
+            <span class="hud-sep" aria-hidden="true"></span>
             <span id="hudMsg" class="hud-msg">Controlling desktop…</span>
             <span id="hudSpeed" class="hud-speed">fast</span>
             <span class="hud-kbd">Ctrl+Shift+X Stop</span>
         </div>
 
-        <!-- Target highlight ring/box -->
-        <div id="targetBox" class="target-box hidden">
+        <!-- Spring-eased target highlight bounding box -->
+        <div id="targetBox" class="target-box hidden" aria-hidden="true">
+            <span class="target-glow"></span>
             <span class="corner tl"></span>
             <span class="corner tr"></span>
             <span class="corner bl"></span>
@@ -29,12 +31,14 @@
             <span id="targetLabel" class="target-label"></span>
         </div>
 
-        <!-- Synthetic cursor trail + reticle -->
-        <canvas id="trailCanvas" class="trail-canvas"></canvas>
-        <div id="cursorReticle" class="cursor-reticle hidden">
+        <!-- High-DPI synthetic cursor trail + spring reticle -->
+        <canvas id="trailCanvas" class="trail-canvas" aria-hidden="true"></canvas>
+        <div id="cursorReticle" class="cursor-reticle hidden" aria-hidden="true">
+            <span class="reticle-halo"></span>
             <span class="reticle-outer"></span>
             <span class="reticle-inner"></span>
             <span id="clickRipple" class="click-ripple"></span>
+            <span id="clickRippleEcho" class="click-ripple-echo"></span>
         </div>
     </div>
     <script src="/overlay.js?v=20261216"></script>

@@ -343,10 +343,13 @@ class SchedulerService:
             if self._policy_engine:
                 from agent.executor import Executor
                 paths = Executor._extract_paths_from_args("terminal_session", {"command": cmd})
-                if paths:
-                    pol = self._policy_engine.validate_action("terminal_session", paths)
-                    if not pol["allowed"]:
-                        raise PermissionError(f"Policy denied scheduled shell command: {pol['reason']}")
+                pol = self._policy_engine.validate_action("terminal_session", paths)
+                if not pol["allowed"]:
+                    raise PermissionError(f"Policy denied scheduled shell command: {pol['reason']}")
+                if pol.get("requires_approval") and not action_data.get("approved"):
+                    raise PermissionError(
+                        "Scheduled shell command requires explicit pre-approval (set action_data.approved=true)."
+                    )
             r = await asyncio.create_subprocess_shell(
                 cmd,
                 stdout=asyncio.subprocess.PIPE,
@@ -386,7 +389,11 @@ class SchedulerService:
             finally:
                 await db.close()
 
-            report = await self._executor.execute_plan(task_id, plan, approved=True)
+            report = await self._executor.execute_plan(task_id, plan, approved=False)
+            if report.get("status") == "awaiting_approval" or report.get("awaiting_approval"):
+                raise PermissionError(
+                    f"Scheduled agent_task '{job_name}' paused: step requires user approval."
+                )
             summary = f"Task {task_id}: {report.get('completed_steps', 0)}/{report.get('total_steps', 0)} steps completed"
             if self._synthesizer:
                 try:

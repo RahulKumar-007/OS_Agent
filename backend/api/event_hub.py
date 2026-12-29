@@ -111,11 +111,24 @@ class EventHub:
                 item.pop("plan_json", None)
                 pending_tasks.append(item)
 
+            active_bg_jobs: List[Dict[str, Any]] = []
+            try:
+                cur = await db.execute(
+                    """SELECT id, title, mode, status, progress_current, progress_total, current_step, folder_path, updated_at
+                       FROM background_jobs
+                       WHERE status IN ('queued', 'running', 'awaiting_approval')
+                       ORDER BY updated_at DESC LIMIT 6"""
+                )
+                active_bg_jobs = [dict(r) for r in await cur.fetchall()]
+            except Exception:
+                active_bg_jobs = []
+
             return {
                 "type": "initial_sync",
                 "conversation_id": active_conv,
                 "turns": turns,
                 "pending_tasks": pending_tasks,
+                "background_jobs": active_bg_jobs,
             }
         finally:
             await db.close()

@@ -4,6 +4,7 @@ Mounts all modular feature routers and re-exports init_dependencies.
 """
 from fastapi import APIRouter
 
+from api.background_routes import router as background_router
 from api.chat_routes import router as chat_router
 from api.deps import init_dependencies  # noqa: F401
 from api.desktop_routes import router as desktop_router
@@ -25,3 +26,4 @@ router.include_router(plugins_router)
 router.include_router(scheduler_router)
 router.include_router(kb_router)
 router.include_router(voice_router)
+router.include_router(background_router)

@@ -424,14 +424,15 @@ class TestPolicyEngine(unittest.TestCase):
         self.assertIn("denied_paths", cfg)
         self.assertIsInstance(cfg["allowed_paths"], list)
 
-    # ── no restrictions fallback ─────────────────────────────────────────────
+    # ── fail-closed fallback ─────────────────────────────────────────────────
 
-    def test_no_restrictions_allows_everything(self):
-        """Engine with empty allowed/denied lists allows any path."""
+    def test_no_restrictions_fails_closed(self):
+        """Engine with empty allowed/denied lists fails closed and denies paths."""
         from permissions.policy import PolicyEngine
         bare = PolicyEngine()  # no config loaded
         r = bare.validate("/etc/passwd")
-        self.assertTrue(r["allowed"])
+        self.assertFalse(r["allowed"])
+        self.assertIn("fail-closed", r["reason"].lower())
 
 
 # ══════════════════════════════════════════════════════════════════════════════

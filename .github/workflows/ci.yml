@@ -51,8 +51,10 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Check frontend JavaScript syntax
-        run: node --check frontend/app.js
+      - name: Check all frontend & desktop JavaScript syntax
+        run: |
+          find frontend desktop -name '*.js' -not -path '*/node_modules/*' -not -path '*/vendor/*' -print0 | \
+            xargs -0 -n1 node --check
 
   rust:
     name: Rust Format, Clippy & Tests

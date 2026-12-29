@@ -102,6 +102,7 @@ class FileOpRequest(BaseModel):
     action: Optional[str] = ""
     original_path: Optional[str] = ""
     dry_run: Optional[bool] = False
+    confirmed: Optional[bool] = False
 
 
 class BatchPathsRequest(BaseModel):
@@ -472,7 +473,15 @@ async def fileop_batch_move_paths(req: BatchPathsRequest):
 
 @router.post("/api/fileop/delete")
 async def fileop_delete(req: FileOpRequest):
-    _check_policy("delete_file", [req.path])
+    if deps.policy_engine:
+        pol = deps.policy_engine.validate_action("delete_file", [req.path])
+        if not pol.get("allowed", False):
+            raise HTTPException(status_code=403, detail=pol.get("reason", "Policy denied delete_file"))
+        if pol.get("requires_approval") and not req.confirmed:
+            raise HTTPException(
+                status_code=403,
+                detail="Permanent file deletion requires explicit confirmation (pass confirmed=true).",
+            )
     tool = _require_tool("delete_file")
     result = await tool.execute({"path": req.path})
     if not result.success:

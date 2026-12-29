@@ -506,6 +506,16 @@ async def _handle_ws_approve(websocket: WebSocket, msg: dict) -> None:
         except asyncio.CancelledError:
             await _notify_run_cancelled(task_id, exec_handle)
         except Exception as exc:
+            from agent.background_runner import background_runner
+            await background_runner.sync_external_event(
+                task_id,
+                status="failed",
+                phase="error",
+                message=f"Approved task failed: {exc}",
+                current_step="Failed",
+                error=str(exc),
+                broadcast_type="bg_job_failed",
+            )
             await _hub.broadcast({"type": "error", "task_id": task_id, "message": str(exc)})
             await _hub.emit_overlay_clear(reason="error", task_id=task_id)
         finally:
@@ -518,6 +528,7 @@ async def _handle_ws_approve(websocket: WebSocket, msg: dict) -> None:
 
 
 async def _handle_ws_reject(msg: dict) -> None:
+    from agent.background_runner import background_runner
     _hub = _facade("hub", hub)
     _get_db = _facade("get_db", get_db)
     task_id = msg["task_id"]
@@ -530,6 +541,14 @@ async def _handle_ws_reject(msg: dict) -> None:
         await db.commit()
     finally:
         await db.close()
+    await background_runner.sync_external_event(
+        task_id,
+        status="rejected",
+        phase="cancelled",
+        message="Plan rejected by user.",
+        current_step="Rejected",
+        broadcast_type="bg_job_cancelled",
+    )
     await _hub.broadcast({"type": "rejected", "task_id": task_id})
     await _hub.emit_overlay_clear(reason="rejected", task_id=task_id)
 

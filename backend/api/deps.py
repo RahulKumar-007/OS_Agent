@@ -3,6 +3,7 @@ Shared API runtime dependencies initialized at application startup.
 """
 from typing import Optional
 
+from agent.background_runner import background_runner
 from agent.executor import Executor
 from agent.planner import Planner
 from agent.synthesizer import Synthesizer
@@ -36,6 +37,13 @@ def init_dependencies(llm: LLMClient, policy: PolicyEngine, memory: MemoryStore)
     deps.planner = Planner(llm, registry)
     deps.executor = Executor(registry, policy)
     deps.synthesizer = Synthesizer(llm)
+    background_runner.configure(
+        llm_client=llm,
+        policy_engine=policy,
+        planner=deps.planner,
+        executor=deps.executor,
+        synthesizer=deps.synthesizer,
+    )
     scheduler_service.set_agent(deps.planner, deps.executor, deps.synthesizer)
 
     async def _on_scheduler_execute(job: dict, run_result: dict):

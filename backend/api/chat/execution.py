@@ -3,6 +3,7 @@ Shared approved-plan execution and synthesis helpers used by HTTP and WebSocket 
 """
 from typing import Optional
 
+from agent.background_runner import background_runner
 from agent.run_controller import run_controller
 from api.chat.gui_loop import _resume_gui_after_approve
 from api.chat.helpers import (
@@ -40,6 +41,15 @@ async def _execute_approved_plan(
         "conversation_id": conversation_id,
         "is_gui": is_gui,
     })
+    await background_runner.sync_external_event(
+        task_id,
+        status="running",
+        phase="executing",
+        message="Approved by user — executing plan…",
+        current_step="Executing approved plan…",
+        progress_current=0,
+        progress_total=max(len(plan.get("steps") or []) + 1, 2),
+    )
     if is_gui:
         await _hub.emit_overlay_status(
             "executing",
@@ -48,6 +58,8 @@ async def _execute_approved_plan(
             active=True,
         )
 
+    step_total = max(len(plan.get("steps") or []) + 1, 2)
+
     async def on_step(index, result):
         await _hub.broadcast({
             "type": "step_complete",
@@ -55,6 +67,16 @@ async def _execute_approved_plan(
             "step_index": index,
             "result": result,
         })
+        await background_runner.sync_external_event(
+            task_id,
+            status="running",
+            phase="step",
+            message=f"Executed [{index + 1}/{max(len(plan.get('steps') or []), 1)}] {result.get('tool')}: {result.get('status')}",
+            detail=str(result.get("message") or result.get("error") or "")[:240],
+            current_step=f"Step {index + 1}: {result.get('tool')}",
+            progress_current=index + 1,
+            progress_total=step_total,
+        )
 
     with _rc.bind_run(exec_handle):
         report = await _deps.executor.execute_plan(
@@ -107,6 +129,31 @@ async def _execute_approved_plan(
         "spoken_summary": spoken_summary,
         "report": report,
     })
+    final_summary = synthesis.get("summary") or f"Completed {report.get('completed_steps', 0)} step(s)."
+    step_lines = "\n".join(
+        f"- **Step {i + 1} (`{s.get('tool')}`)** — {s.get('status')}: {s.get('message') or s.get('error') or ''}"
+        for i, s in enumerate(report.get("steps") or [])
+    )
+    is_failed = report.get("status") == "failed"
+    await background_runner.sync_external_event(
+        task_id,
+        status="failed" if is_failed else "completed",
+        phase="error" if is_failed else "completed",
+        message="Approved task failed." if is_failed else "Approved task completed.",
+        current_step="Failed" if is_failed else "Complete",
+        progress_current=step_total,
+        progress_total=step_total,
+        report_markdown=(
+            f"# {plan.get('goal') or 'Background Task'}\n\n"
+            f"> **Directive:** {user_input}\n\n"
+            f"## Summary\n\n{final_summary}\n\n"
+            f"## Execution Log\n\n{step_lines or '_No steps executed._'}\n"
+        ),
+        spoken_summary=spoken_summary,
+        error=final_summary if is_failed else None,
+        summary_text=final_summary,
+        broadcast_type="bg_job_failed" if is_failed else "bg_job_completed",
+    )
     if is_gui:
         await _hub.emit_overlay_clear(reason="completed", task_id=task_id)
 

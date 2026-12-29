@@ -133,13 +133,40 @@ window.AegisCompanion.createVoiceController = function createVoiceController(ctx
       }
     }
 
-    if (/\b(open full app|restore app|open workspace|show main)\b/i.test(lower)) {
-      window.aegisDesktop?.exitCompanion?.();
+    if (/\b(go to background|background mode|stay in background|run silently|minimize)\b/i.test(lower)) {
+      await ui.setUiState("orb");
+      return;
+    }
+    if (/\b(show reports?|open reports?|read the report|view report)\b/i.test(lower)) {
+      window.aegisDesktop?.openWorkspaceView?.("reports");
+      return;
+    }
+    if (/\b(show thinking|show progress|open live|inspect|open full app|restore app|open workspace|show main)\b/i.test(lower)) {
+      window.aegisDesktop?.openWorkspaceView?.("live");
       return;
     }
     if (/\b(show thread|open thread|view chat)\b/i.test(lower)) {
       await ui.setUiState("drawer");
       returnToRestingMicMode();
+      return;
+    }
+    if (/\b(what('s| is) running|background status|task status)\b/i.test(lower)) {
+      const job = state.activeBgJob;
+      if (job) {
+        const pct = job.progress_total ? Math.round((job.progress_current / job.progress_total) * 100) : 0;
+        await speakText(`Working on ${job.title}. Currently at ${pct} percent: ${job.current_step || "processing"}.`);
+      } else {
+        await speakText("No background tasks running right now.");
+      }
+      return;
+    }
+
+    // Detect background delegation intent (e.g., "look at the resume folder and summarize each and make a final report")
+    const wantsBackground = /\b(in the background|background task|delegate|while i work|summarize each|final report|summary report|go through (?:the|my) .* folder)\b/i.test(lower)
+      || (/\b(folder|directory|resumes?)\b/i.test(lower) && /\b(summari[sz]e|report|review|analy[sz]e|compare|digest)\b/i.test(lower));
+
+    if (wantsBackground && actions.delegateBackground) {
+      await actions.delegateBackground(text, { autoBackground: true });
       return;
     }
 

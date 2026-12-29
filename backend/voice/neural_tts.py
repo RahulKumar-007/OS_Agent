@@ -7,6 +7,7 @@ Fallbacks: Piper TTS -> espeak-ng/pyttsx3 WAV rendering (flagged as fallback).
 Includes spoken-text normalization, sentence chunking, and NumPy Studio Vocal DSP.
 """
 import asyncio
+import hashlib
 import io
 import os
 import re
@@ -430,9 +431,10 @@ async def download_kokoro_pack() -> Dict[str, Any]:
     async with _download_lock:
         os.makedirs(MODEL_DIR, exist_ok=True)
         files = [
-            ("voices-v1.0.bin", VOICES_URL, VOICES_FILE),
-            ("kokoro-v1.0.int8.onnx", MODEL_URL, MODEL_FILE),
+            ("voices-v1.0.bin", VOICES_URL, VOICES_FILE, os.environ.get("AEGIS_KOKORO_VOICES_SHA256", "").strip().lower()),
+            ("kokoro-v1.0.int8.onnx", MODEL_URL, MODEL_FILE, os.environ.get("AEGIS_KOKORO_MODEL_SHA256", "").strip().lower()),
         ]
+        require_checksum = os.environ.get("AEGIS_REQUIRE_MODEL_CHECKSUM", "").strip() in ("1", "true", "yes")
         _download_state.update({
             "status": "downloading",
             "progress_pct": 0.0,
@@ -443,12 +445,17 @@ async def download_kokoro_pack() -> Dict[str, Any]:
         try:
             done_bytes = 0
             async with httpx.AsyncClient(follow_redirects=True, timeout=180.0) as client:
-                for idx, (label, url, dest) in enumerate(files):
+                for idx, (label, url, dest, expected_sha256) in enumerate(files):
                     if os.path.exists(dest) and os.path.getsize(dest) > 100_000:
                         done_bytes += os.path.getsize(dest)
                         continue
+                    if require_checksum and not expected_sha256:
+                        raise RuntimeError(
+                            f"Checksum verification required for {label} (AEGIS_REQUIRE_MODEL_CHECKSUM=1), but no SHA-256 provided."
+                        )
                     _download_state["current_file"] = label
                     tmp_dest = dest + ".part"
+                    digest = hashlib.sha256()
                     async with client.stream("GET", url) as resp:
                         resp.raise_for_status()
                         cl = int(resp.headers.get("content-length") or 0)
@@ -457,12 +464,22 @@ async def download_kokoro_pack() -> Dict[str, Any]:
                         with open(tmp_dest, "wb") as f:
                             async for chunk in resp.aiter_bytes(chunk_size=131072):
                                 f.write(chunk)
+                                digest.update(chunk)
                                 done_bytes += len(chunk)
                                 total = max(_download_state["total_bytes"], done_bytes, 1)
                                 _download_state["bytes_downloaded"] = done_bytes
                                 _download_state["progress_pct"] = round(
                                     min(99.0, (done_bytes / float(total)) * 100.0), 1
                                 )
+                    actual_sha256 = digest.hexdigest().lower()
+                    if expected_sha256 and actual_sha256 != expected_sha256:
+                        try:
+                            os.unlink(tmp_dest)
+                        except OSError:
+                            pass
+                        raise RuntimeError(
+                            f"SHA-256 mismatch for {label}: expected {expected_sha256}, got {actual_sha256}"
+                        )
                     os.replace(tmp_dest, dest)
 
             reset_kokoro_cache()

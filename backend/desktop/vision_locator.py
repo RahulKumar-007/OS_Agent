@@ -339,7 +339,7 @@ class VisionLocator:
         llm_client,
         *,
         window_title: str = "",
-        draw_grid: bool = False,
+        draw_grid: bool = True,
         x11_driver=None,
         max_image_dim: int = 1280,
     ) -> Dict[str, Any]:
@@ -381,6 +381,10 @@ class VisionLocator:
 
         img_w, img_h = work_img.size
         win_title_str = win_meta.get("title") or window_title or "Active Window"
+        output_contract = (
+            "Output contract: Return ONLY a single valid JSON object. "
+            "No markdown fences, no commentary, no extra keys.\n"
+        )
         if draw_grid:
             prompt = (
                 f"You are locating a UI element inside a cropped screenshot of window '{win_title_str}'.\n"
@@ -388,7 +392,7 @@ class VisionLocator:
                 "A cyan pixel coordinate grid is overlaid (x tick labels along the top edge, y tick labels along the left edge). "
                 "Use the cyan grid ticks to find the geometric CENTER (x, y) inside the target element (not its top-left corner).\n"
                 f"Target element to locate: {target_clean}\n\n"
-                "Respond ONLY with valid JSON:\n"
+                f"{output_contract}"
                 'If visible: {"found": true, "x": <center_x_px>, "y": <center_y_px>, "width": <box_w_px>, "height": <box_h_px>, "label": "<element label>", "confidence": 0.9}\n'
                 'If NOT visible: {"found": false, "reason": "<why not visible>"}'
             )
@@ -397,7 +401,7 @@ class VisionLocator:
                 f"You are locating a UI element inside a cropped screenshot of window '{win_title_str}'.\n"
                 "Use 0-1000 normalized coordinates where x=0 is left edge, x=1000 is right edge, y=0 is top edge, y=1000 is bottom edge.\n"
                 f"Target element to locate: {target_clean}\n\n"
-                "Respond ONLY with valid JSON:\n"
+                f"{output_contract}"
                 'If visible: {"found": true, "bbox": [x1, y1, x2, y2], "normalized": true, "label": "<element label>", "confidence": 0.9}\n'
                 'If NOT visible: {"found": false, "reason": "<why not visible>"}'
             )
@@ -416,7 +420,7 @@ class VisionLocator:
         chat_kw: Dict[str, Any] = {
             "messages": messages,
             "temperature": 0.1,
-            "max_tokens": 512,
+            "max_tokens": 1024,
             "model_override": vision_model,
             "reasoning_effort": "none",
         }

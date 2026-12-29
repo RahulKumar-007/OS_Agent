@@ -48,8 +48,13 @@ async def chat(request: ChatRequest):
     context = await _load_user_context()
     history = await load_history(request.conversation_id)
     req_mode = (request.mode or "auto").lower()
+    if req_mode == "react":
+        raise HTTPException(
+            status_code=400,
+            detail="mode='react' is only supported over WebSocket (/ws). Use mode='plan', 'gui', 'chat', or 'auto' for HTTP /api/chat.",
+        )
     intent = "chat" if req_mode == "chat" else (
-        "act" if req_mode in ("plan", "react", "gui") else _deps.planner.classify_intent(request.message, history=history)
+        "act" if req_mode in ("plan", "gui") else _deps.planner.classify_intent(request.message, history=history)
     )
 
     if req_mode == "gui":
@@ -249,6 +254,7 @@ async def approve_task(request: ApproveRequest):
 @router.post("/api/reject/{task_id}")
 async def reject_task(task_id: str):
     """Reject a planned task."""
+    from agent.background_runner import background_runner
     _get_db = _facade("get_db", get_db)
     _hub = _facade("hub", hub)
     db = await _get_db()
@@ -261,6 +267,14 @@ async def reject_task(task_id: str):
     finally:
         await db.close()
 
+    await background_runner.sync_external_event(
+        task_id,
+        status="rejected",
+        phase="cancelled",
+        message="Plan rejected by user.",
+        current_step="Rejected",
+        broadcast_type="bg_job_cancelled",
+    )
     await _hub.broadcast({"type": "rejected", "task_id": task_id})
     await _hub.emit_overlay_clear(reason="rejected", task_id=task_id)
     return {"task_id": task_id, "status": "rejected"}

@@ -84,6 +84,11 @@ async def lifespan(app: FastAPI):
 
     # Initialize database
     await init_db()
+    try:
+        from agent.background_runner import background_runner
+        await background_runner.cleanup_stale_jobs()
+    except Exception:
+        pass
     print("✅ Database initialized")
 
     # Register all tools
@@ -386,13 +391,15 @@ if __name__ == "__main__":
 
     host = server_config.get("host", "127.0.0.1")
     port = server_config.get("port", 8000)
-    
-    # Configure reload to only watch Python source files, not data files
-    uvicorn.run(
-        "main:app", 
-        host=host, 
-        port=port, 
-        reload=True,
-        reload_includes=["*.py"],
-        reload_excludes=["**/data/**", "**/*.db*", "**/venv/**"],
-    )
+    enable_reload = os.environ.get("AEGIS_RELOAD", "").strip() in ("1", "true", "yes")
+
+    # Configure reload to only watch Python source files when explicitly enabled
+    run_kwargs = {
+        "host": host,
+        "port": port,
+        "reload": enable_reload,
+    }
+    if enable_reload:
+        run_kwargs["reload_includes"] = ["*.py"]
+        run_kwargs["reload_excludes"] = ["**/data/**", "**/*.db*", "**/venv/**"]
+    uvicorn.run("main:app", **run_kwargs)

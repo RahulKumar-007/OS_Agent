@@ -11,7 +11,7 @@ import os
 import re
 import uuid
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from agent.run_controller import get_current_run, run_controller
 from database.models import get_db
@@ -83,6 +83,23 @@ class Executor:
                     paths.append(src)
 
         return paths
+
+    _SENSITIVE_ARG_KEYS = frozenset({
+        "password", "passwd", "passphrase", "secret", "token",
+        "api_key", "apikey", "access_token", "refresh_token", "private_key",
+    })
+
+    @classmethod
+    def _redact_args_for_log(cls, args: Any) -> Any:
+        """Recursively redact sensitive keys before writing tool args to the audit DB."""
+        if isinstance(args, dict):
+            return {
+                k: ("[REDACTED]" if str(k).lower() in cls._SENSITIVE_ARG_KEYS else cls._redact_args_for_log(v))
+                for k, v in args.items()
+            }
+        if isinstance(args, list):
+            return [cls._redact_args_for_log(item) for item in args]
+        return args
 
     @staticmethod
     def _build_inverse_action(tool_name: str, args: Dict, existed_before: bool) -> Optional[tuple]:
@@ -244,7 +261,7 @@ class Executor:
                         """INSERT INTO executions
                            (id, task_id, step_index, tool_name, args_json, status, error, started_at, completed_at)
                            VALUES (?, ?, ?, ?, ?, 'error', ?, ?, ?)""",
-                        (step_id, task_id, i, tool_name, json.dumps(args), error_msg,
+                        (step_id, task_id, i, tool_name, json.dumps(self._redact_args_for_log(args)), error_msg,
                          datetime.now().isoformat(), datetime.now().isoformat()),
                     )
                     await db.commit()
@@ -269,7 +286,7 @@ class Executor:
                         task_id,
                         i,
                         tool_name,
-                        json.dumps(args),
+                        json.dumps(self._redact_args_for_log(args)),
                         datetime.now().isoformat(),
                     ),
                 )

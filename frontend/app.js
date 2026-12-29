@@ -64,8 +64,12 @@ function openExternalUrl(url) {
 
 // ─── Command Palette (Ctrl+K) ─────────────────────────────────
 const CMD_ITEMS = [
+  { label: "Live Thinking & Background", hint: "View", action: () => switchPage("live") },
+  { label: "Final Reports", hint: "View", action: () => switchPage("reports") },
   { label: "Command Workspace", hint: "View", action: () => switchPage("chat") },
   { label: "File Explorer", hint: "View", action: () => switchPage("explorer") },
+  { label: "Go to Background Orb", hint: "Action", action: () => window.aegisDesktop?.sendToBackground?.() },
+  { label: "Open Voice Companion", hint: "Action", action: () => window.aegisDesktop?.enterCompanion?.() },
   { label: "Knowledge Base", hint: "View", action: () => switchPage("knowledge") },
   { label: "Web Intelligence", hint: "View", action: () => switchPage("webintel") },
   { label: "System Monitor", hint: "View", action: () => switchPage("system") },
@@ -87,8 +91,16 @@ let cmdCloseTimer = null;
 
 function switchPage(page) {
   const nav = document.getElementById(`nav-${page}`);
-  if (nav) nav.click();
+  if (nav) {
+    const details = nav.closest("details");
+    if (details) details.open = true;
+    nav.click();
+  }
 }
+
+window.aegisDesktop?.onNavigateView?.((view) => {
+  if (typeof view === "string" && view) switchPage(view);
+});
 
 function openCommandPalette() {
   const modal = document.getElementById("cmdPaletteModal");
@@ -278,6 +290,8 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     if (page === "history") loadHistory();
     if (page === "settings") loadSettings();
     if (page === "permissions") loadPermissions();
+    if (page === "live" && typeof BackgroundMission !== "undefined") BackgroundMission.loadJobs();
+    if (page === "reports" && typeof BackgroundMission !== "undefined") BackgroundMission.loadReports();
     // Module lifecycle — triggered after modules are defined below
     if (typeof SystemMonitor !== "undefined") {
       if (page === "system") SystemMonitor.start();
@@ -759,8 +773,10 @@ async function checkLlmHealth() {
     if (data.status === "connected") {
       statusEl.innerHTML = `<div class="status-dot connected"></div><span>Connected</span>`;
       connEl.innerHTML = `<div class="status-dot connected"></div><span>LLM Connected</span>`;
-      if (trayLlm) trayLlm.textContent = "Connected";
+      if (trayLlm) trayLlm.textContent = "Online";
       if (trayLlm) trayLlm.style.color = "var(--success)";
+      document.querySelector(".vt-llm-dot")?.classList.add("online");
+      document.querySelector(".vt-llm-dot")?.classList.remove("offline");
 
       // Show available models
       const modelsList = document.getElementById("modelsList");

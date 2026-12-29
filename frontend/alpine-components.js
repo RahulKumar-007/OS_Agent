@@ -21,6 +21,7 @@ function fmtTime() {
 // Session Bearer Token Bootstrap (Electron IPC / URL hash / sessionStorage)
 // ─────────────────────────────────────────────────────────────
 (function bootstrapAegisAuth() {
+  if (window.__aegisAuthReady) return;
   let token = "";
   let tokenPromptShown = false;
 
@@ -682,9 +683,11 @@ document.addEventListener("alpine:init", () => {
 
     // ── helpers (self-contained; escapeHtml global from app.js) ──
     favicon(url) {
+      // Local-first privacy: never send visited domains to third-party favicon services.
       try {
         const domain = new URL(url).hostname;
-        return `<img class="result-favicon" src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64" alt="" onerror="this.remove()">`;
+        const letter = escapeHtml((domain.replace(/^www\./, "")[0] || "W").toUpperCase());
+        return `<div class="result-favicon" title="${escapeAttr(domain)}">${letter}</div>`;
       } catch {
         return `<div class="result-favicon">🌐</div>`;
       }

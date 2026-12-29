@@ -4,68 +4,98 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>NetRunner Companion</title>
-    <link rel="stylesheet" href="/companion.css?v=20261216" />
+    <link rel="stylesheet" href="/companion.css?v=20261229" />
     <script src="/shared-client.js?v=20261206"></script>
 </head>
 <body class="state-pill anchor-bottom">
     <div id="companionRoot" class="companion-root">
 
-        <!-- ── STATE 1: MINIMIZED FLOATING ORB ── -->
-        <div id="orbView" class="orb-view" title="Tap to expand · Drag to move · Right-click for menu">
+        <!-- ── STATE 1: AMBIENT BACKGROUND ORB ── -->
+        <div id="orbView" class="orb-view" title="Tap to talk · Drag to move · Right-click for menu">
             <button id="orbButton" class="orb-core state-idle" aria-label="NetRunner Companion Orb">
-                <span class="orb-ring"></span>
-                <span class="orb-level-ring" id="orbLevelRing"></span>
-                <img src="/assets/aegis.svg" alt="NetRunner" class="orb-logo" />
+                <svg class="orb-progress-svg" viewBox="0 0 64 64" aria-hidden="true">
+                    <circle class="orb-progress-track" cx="32" cy="32" r="29" />
+                    <circle class="orb-progress-arc" id="orbProgressArc" cx="32" cy="32" r="29" />
+                </svg>
+                <span class="orb-mesh" aria-hidden="true"></span>
+                <span class="orb-specular" aria-hidden="true"></span>
+                <span class="orb-ring" aria-hidden="true"></span>
+                <span class="orb-level-ring" id="orbLevelRing" aria-hidden="true"></span>
                 <span id="orbBadge" class="orb-badge hidden">1</span>
             </button>
+            <div id="orbBgChip" class="orb-bg-chip hidden" aria-hidden="true">0%</div>
         </div>
 
-        <!-- ── STATE 3: ACTIVE THREAD DRAWER (shown above or below pill) ── -->
+        <!-- ── STATE 3: QUICK THREAD & THINKING DRAWER ── -->
         <section id="drawerView" class="drawer-view hidden">
             <header class="drawer-header" id="drawerDragHandle">
                 <div class="drawer-title-wrap">
                     <span class="status-dot" id="drawerWsDot"></span>
-                    <span class="drawer-title">Active Thread</span>
+                    <span class="drawer-title">Voice Thread</span>
                     <span class="drawer-sub" id="drawerConvTag">Live</span>
                 </div>
                 <div class="drawer-actions">
-                    <button id="drawerNewBtn" class="c-icon-btn" title="New Thread">+</button>
-                    <button id="drawerRestoreBtn" class="c-icon-btn" title="Open in Full NetRunner">↗</button>
-                    <button id="drawerCloseBtn" class="c-icon-btn" title="Collapse">▾</button>
+                    <button id="pillMuteBtn" class="c-icon-btn" title="Mute / Unmute Voice" aria-label="Toggle voice mute">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                    </button>
+                    <button id="drawerNewBtn" class="c-icon-btn" title="New Thread" aria-label="New thread">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                    <button id="drawerRestoreBtn" class="c-icon-btn" title="Open Mission Control" aria-label="Open full app">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+                    </button>
+                    <button id="drawerCloseBtn" class="c-icon-btn" title="Collapse" aria-label="Collapse drawer">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </button>
                 </div>
             </header>
+
+            <!-- Live Background Task Banner inside drawer -->
+            <div id="drawerBgBanner" class="drawer-bg-banner hidden">
+                <div class="drawer-bg-info">
+                    <span class="bg-pulse-dot" aria-hidden="true"></span>
+                    <span id="drawerBgTitle" class="drawer-bg-title">Working in background…</span>
+                    <span id="drawerBgPct" class="drawer-bg-pct">0%</span>
+                </div>
+                <button type="button" id="drawerInspectBgBtn" class="d-btn">Inspect</button>
+            </div>
 
             <div id="drawerMessages" class="drawer-messages"></div>
 
             <div id="drawerExecBar" class="exec-control-bar hidden">
                 <span class="exec-control-label">LIVE CONTROL</span>
                 <div class="exec-control-btns">
-                    <button type="button" id="drawerPauseBtn" class="d-btn">⏸ Pause</button>
-                    <button type="button" id="drawerStopBtn" class="d-btn danger">⏹ Stop</button>
-                    <button type="button" id="drawerTakeoverBtn" class="d-btn primary">✋ Take Over</button>
+                    <button type="button" id="drawerPauseBtn" class="d-btn">Pause</button>
+                    <button type="button" id="drawerStopBtn" class="d-btn danger">Stop</button>
+                    <button type="button" id="drawerTakeoverBtn" class="d-btn primary">Take Over</button>
                 </div>
             </div>
 
             <div class="drawer-mode-bar">
-                <select id="drawerExecMode" class="d-mode-select" title="Execution mode">
+                <select id="drawerExecMode" class="d-mode-select" title="Execution mode" aria-label="Execution mode">
                     <option value="auto">Auto</option>
                     <option value="plan">Plan</option>
                     <option value="react">ReAct</option>
-                    <option value="gui">GUI (Skydive)</option>
+                    <option value="gui">GUI Control</option>
                 </select>
-                <select id="drawerPermMode" class="d-mode-select" title="Approval policy">
+                <select id="drawerPermMode" class="d-mode-select" title="Approval policy" aria-label="Approval policy">
                     <option value="ask_each">Ask each</option>
                     <option value="allow_safe">Auto safe</option>
                     <option value="allow_session">Auto all</option>
                 </select>
+                <button type="button" id="drawerDelegateBtn" class="d-delegate-chip" title="Run next directive in background">
+                    Background
+                </button>
             </div>
 
             <form id="drawerForm" class="drawer-composer">
-                <button type="button" id="drawerMicBtn" class="c-mic-btn" title="Talk">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                <button type="button" id="drawerMicBtn" class="c-mic-btn" title="Talk" aria-label="Talk">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
                 </button>
-                <input id="drawerInput" type="text" placeholder="Type or speak to NetRunner…" autocomplete="off" />
-                <button type="submit" class="c-send-btn" title="Send">➤</button>
+                <input id="drawerInput" type="text" placeholder="Delegate a task or speak…" autocomplete="off" />
+                <button type="submit" class="c-send-btn" title="Send" aria-label="Send">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                </button>
             </form>
         </section>
 
@@ -74,49 +104,67 @@
             <div class="alert-header">
                 <span id="alertBadge" class="alert-tier-badge">PERMISSION</span>
                 <span id="alertTitle" class="alert-title">Approval Needed</span>
-                <button id="alertDismissBtn" class="c-icon-btn" title="Dismiss">✕</button>
+                <button id="alertDismissBtn" class="c-icon-btn" title="Dismiss" aria-label="Dismiss alert">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
             </div>
             <div id="alertBody" class="alert-body"></div>
             <div id="alertHint" class="alert-voice-hint"></div>
             <div id="alertActions" class="alert-actions"></div>
         </section>
 
-        <!-- ── STATE 2: ACTIVE VOICE PILL ── -->
+        <!-- ── STATE 2: DECLUTTERED VOICE-ONLY CAPSULE PILL ── -->
         <div id="pillView" class="pill-view">
-            <button id="pillOrbBtn" class="pill-orb state-idle" title="Tap to talk / interrupt">
-                <span class="orb-ring"></span>
-                <span class="orb-level-ring" id="pillLevelRing"></span>
-                <img src="/assets/aegis.svg" alt="" class="pill-logo" />
+            <button id="pillOrbBtn" class="pill-orb state-idle" title="Tap to talk / interrupt" aria-label="Talk or interrupt">
+                <svg class="orb-progress-svg pill-progress-svg" viewBox="0 0 48 48" aria-hidden="true">
+                    <circle class="orb-progress-track" cx="24" cy="24" r="21.5" />
+                    <circle class="orb-progress-arc" id="pillProgressArc" cx="24" cy="24" r="21.5" />
+                </svg>
+                <span class="orb-mesh" aria-hidden="true"></span>
+                <span class="orb-specular" aria-hidden="true"></span>
+                <span class="orb-ring" aria-hidden="true"></span>
+                <span class="orb-level-ring" id="pillLevelRing" aria-hidden="true"></span>
             </button>
 
-            <div id="pillCenter" class="pill-center" title="Tap to view active thread · Drag to move">
+            <div id="pillCenter" class="pill-center" title="Click for thread · Drag to move">
                 <div class="pill-status-row">
-                    <span id="pillStatusLabel" class="pill-status-label">NETRUNNER READY</span>
+                    <span id="pillStatusLabel" class="pill-status-label">Ready</span>
                     <span id="pillWakeTag" class="pill-wake-tag"></span>
                 </div>
-                <div id="pillSubtext" class="pill-subtext">Tap to view thread or speak wake word…</div>
+                <div id="pillSubtext" class="pill-subtext">Speak or press Ctrl+Shift+Space</div>
             </div>
 
             <div class="pill-controls">
                 <div id="pillExecControls" class="pill-exec-controls hidden">
-                    <button id="pillPauseBtn" class="c-icon-btn" title="Pause / Resume">⏸</button>
-                    <button id="pillStopBtn" class="c-icon-btn exec-stop" title="Stop (Ctrl+Shift+X)">⏹</button>
-                    <button id="pillTakeoverBtn" class="c-icon-btn exec-takeover" title="Take Over Control">✋</button>
+                    <button id="pillPauseBtn" class="c-icon-btn" title="Pause / Resume" aria-label="Pause or resume">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                    </button>
+                    <button id="pillStopBtn" class="c-icon-btn exec-stop" title="Stop (Ctrl+Shift+X)" aria-label="Stop execution">
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+                    </button>
+                    <button id="pillTakeoverBtn" class="c-icon-btn exec-takeover" title="Take Over Control" aria-label="Take over control">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg>
+                    </button>
                 </div>
-                <button id="pillMicBtn" class="c-icon-btn" title="Push to Talk (Ctrl+Shift+Space)">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                <button id="pillMicBtn" class="c-icon-btn c-pill-mic" title="Talk (Ctrl+Shift+Space)" aria-label="Push to talk">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
                 </button>
-                <button id="pillMuteBtn" class="c-icon-btn" title="Mute / Unmute Voice">🔊</button>
-                <button id="pillThreadBtn" class="c-icon-btn" title="View Active Thread">💬</button>
-                <button id="pillMinBtn" class="c-icon-btn" title="Minimize to Orb">−</button>
-                <button id="pillRestoreBtn" class="c-icon-btn" title="Restore Full NetRunner">↗</button>
+                <button id="pillThreadBtn" class="c-icon-btn" title="Quick Thread" aria-label="Open quick thread">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                </button>
+                <button id="pillMinBtn" class="c-icon-btn" title="Go to Background Orb" aria-label="Minimize to background orb">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="9" stroke-dasharray="2 3"/></svg>
+                </button>
+                <button id="pillRestoreBtn" class="c-icon-btn" title="Open Mission Control" aria-label="Open Mission Control">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>
+                </button>
             </div>
         </div>
 
     </div>
-    <script src="/assets/js/companion/ui-state.js?v=20261206"></script>
-    <script src="/assets/js/companion/voice.js?v=20261206"></script>
-    <script src="/assets/js/companion/drawer.js?v=20261206"></script>
-    <script src="/companion.js?v=20261206"></script>
+    <script src="/assets/js/companion/ui-state.js?v=20261229"></script>
+    <script src="/assets/js/companion/voice.js?v=20261229"></script>
+    <script src="/assets/js/companion/drawer.js?v=20261229"></script>
+    <script src="/companion.js?v=20261229"></script>
 </body>
 </html>

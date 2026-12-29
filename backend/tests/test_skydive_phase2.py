@@ -356,7 +356,7 @@ class TestLLMClientAndPlannerGui(unittest.TestCase):
             self.assertEqual(res["parsed"]["action"], "final")
             self.assertEqual(
                 seen_overrides,
-                [({"type": "json_object"}, "fast-4b"), (None, "fast-4b")],
+                [(None, "fast-4b")],
             )
 
             # Clearing fast_model / vision_model must actually remove them from config.yaml

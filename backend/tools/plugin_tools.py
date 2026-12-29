@@ -270,9 +270,9 @@ class PackageManagerTool(Tool):
         if manager == "apt":
             if action == "list":        return ["apt", "list", "--installed"], ""
             if action == "search":      return ["apt", "search", package], ""
-            if action == "install":     return ["sudo", "apt", "install", "-y", package], ""
-            if action == "remove":      return ["sudo", "apt", "remove", "-y", package], ""
-            if action == "update":      return ["sudo", "apt", "update"], ""
+            if action == "install":     return ["sudo", "-n", "apt", "install", "-y", package], ""
+            if action == "remove":      return ["sudo", "-n", "apt", "remove", "-y", package], ""
+            if action == "update":      return ["sudo", "-n", "apt", "update"], ""
 
         elif manager == "pip":
             pip = shutil.which("pip3") or "pip"
@@ -293,9 +293,9 @@ class PackageManagerTool(Tool):
         elif manager == "snap":
             if action == "list":        return ["snap", "list"], ""
             if action == "search":      return ["snap", "find", package], ""
-            if action == "install":     return ["sudo", "snap", "install", package], ""
-            if action == "remove":      return ["sudo", "snap", "remove", package], ""
-            if action == "update":      return ["sudo", "snap", "refresh"], ""
+            if action == "install":     return ["sudo", "-n", "snap", "install", package], ""
+            if action == "remove":      return ["sudo", "-n", "snap", "remove", package], ""
+            if action == "update":      return ["sudo", "-n", "snap", "refresh"], ""
 
         elif manager == "flatpak":
             if action == "list":        return ["flatpak", "list"], ""
@@ -379,9 +379,7 @@ class HTTPRequestTool(Tool):
         params  = args.get("params") or {}
         timeout = float(args.get("timeout", 30))
         follow  = args.get("follow_redirects", True)
-        allow_private = bool(args.get("allow_private", False))
-
-        url_err = self._validate_url(url, allow_private=allow_private)
+        url_err = await asyncio.to_thread(self._validate_url, url, False)
         if url_err:
             return ToolResult(success=False, message=url_err)
 
@@ -407,7 +405,7 @@ class HTTPRequestTool(Tool):
                         break
                     from urllib.parse import urljoin
                     next_url = urljoin(str(r.url), next_loc)
-                    redir_err = self._validate_url(next_url, allow_private=allow_private)
+                    redir_err = await asyncio.to_thread(self._validate_url, next_url, False)
                     if redir_err:
                         return ToolResult(success=False, message=f"Redirect blocked: {redir_err}")
                     r = await client.get(next_url, headers=headers)

@@ -86,15 +86,15 @@ window.AegisCompanion.createUiController = function createUiController(ctx) {
     }
 
     const labels = {
-      idle: "NETRUNNER READY",
-      wake_armed: state.wakeWordEnrolled ? `ARMED · "${state.wakePhrase}"` : "NETRUNNER READY",
-      listening: "LISTENING…",
-      thinking: "ANALYZING…",
-      executing: "EXECUTING…",
-      speaking: "SPEAKING",
-      alert: "ATTENTION",
+      idle: "Ready",
+      wake_armed: state.wakeWordEnrolled ? `Armed · "${state.wakePhrase}"` : "Ready",
+      listening: "Listening…",
+      thinking: "Thinking…",
+      executing: "Working…",
+      speaking: "Speaking",
+      alert: "Needs Attention",
     };
-    dom.pillStatusLabel.textContent = labels[visualState] || "NETRUNNER READY";
+    dom.pillStatusLabel.textContent = labels[visualState] || "Ready";
 
     const micActive = visualState === "listening";
     dom.pillMicBtn.classList.toggle("active", micActive);
@@ -111,11 +111,14 @@ window.AegisCompanion.createUiController = function createUiController(ctx) {
     if (dom.pillExecControls) dom.pillExecControls.classList.toggle("hidden", !state.isExecRunning);
     if (dom.drawerExecBar) dom.drawerExecBar.classList.toggle("hidden", !state.isExecRunning);
     if (dom.pillPauseBtn) {
-      dom.pillPauseBtn.textContent = state.isExecPaused ? "▶" : "⏸";
+      const playSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>';
+      const pauseSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+      dom.pillPauseBtn.innerHTML = state.isExecPaused ? playSvg : pauseSvg;
       dom.pillPauseBtn.title = state.isExecPaused ? "Resume Execution" : "Pause Execution";
+      dom.pillPauseBtn.setAttribute("aria-label", state.isExecPaused ? "Resume execution" : "Pause execution");
     }
     if (dom.drawerPauseBtn) {
-      dom.drawerPauseBtn.textContent = state.isExecPaused ? "▶ Resume" : "⏸ Pause";
+      dom.drawerPauseBtn.textContent = state.isExecPaused ? "Resume" : "Pause";
     }
   }
 
@@ -221,12 +224,60 @@ window.AegisCompanion.createUiController = function createUiController(ctx) {
     });
   }
 
+  function updateBackgroundProgress(job) {
+    const active = Boolean(job && (job.status === "queued" || job.status === "running" || job.status === "awaiting_approval"));
+    dom.body.classList.toggle("has-bg-job", active);
+
+    const orbArc = dom.orbProgressArc;
+    const pillArc = dom.pillProgressArc;
+    const bgChip = dom.orbBgChip;
+    const banner = dom.drawerBgBanner;
+    const bannerTitle = dom.drawerBgTitle;
+    const bannerPct = dom.drawerBgPct;
+
+    if (!active) {
+      if (bgChip) bgChip.classList.add("hidden");
+      if (banner) banner.classList.add("hidden");
+      if (orbArc) orbArc.style.strokeDashoffset = "182.2";
+      if (pillArc) pillArc.style.strokeDashoffset = "135.1";
+      return;
+    }
+
+    const total = Math.max(1, Number(job.progress_total) || 1);
+    const curr = Math.max(0, Math.min(total, Number(job.progress_current) || 0));
+    const pct = job.percent != null
+      ? Math.max(4, Math.min(100, Number(job.percent)))
+      : Math.max(4, Math.round((curr / total) * 100));
+
+    if (orbArc) {
+      const len = 182.2;
+      orbArc.style.strokeDashoffset = String((len * (1 - pct / 100)).toFixed(1));
+      orbArc.style.stroke = job.status === "awaiting_approval" ? "#fbbf24" : "#38bdf8";
+    }
+    if (pillArc) {
+      const len = 135.1;
+      pillArc.style.strokeDashoffset = String((len * (1 - pct / 100)).toFixed(1));
+      pillArc.style.stroke = job.status === "awaiting_approval" ? "#fbbf24" : "#38bdf8";
+    }
+    if (bgChip) {
+      bgChip.textContent = job.status === "awaiting_approval" ? "!" : `${pct}%`;
+      bgChip.classList.remove("hidden");
+    }
+    if (banner) banner.classList.remove("hidden");
+    if (bannerTitle) bannerTitle.textContent = job.current_step || job.title || "Working in background…";
+    if (bannerPct) bannerPct.textContent = `${pct}%`;
+    if (dom.pillSubtext && state.aiVisualState !== "listening" && state.aiVisualState !== "speaking") {
+      dom.pillSubtext.textContent = `${pct}% · ${job.current_step || job.title || "Background task"}`;
+    }
+  }
+
   return {
     setUiState,
     setVisualStatus,
     setExecControlState,
     renderBadge,
     updateLevelRings,
+    updateBackgroundProgress,
     makeDraggable,
     bindDragAndContext,
   };

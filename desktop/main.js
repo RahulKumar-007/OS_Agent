@@ -22,13 +22,74 @@ const BACKEND_DIR = path.join(ROOT_DIR, "backend");
 const VENV_PY = path.join(BACKEND_DIR, "venv", "bin", "python");
 const ICON_PATH = path.join(ROOT_DIR, "frontend", "assets", "aegis.svg");
 const APP_URL = process.env.AEGIS_URL || "http://127.0.0.1:8000";
+const APP_ORIGIN = new URL(APP_URL).origin;
 const SESSION_TOKEN = process.env.AEGIS_API_TOKEN || crypto.randomBytes(32).toString("hex");
 
+function isTrustedUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) return false;
+  try {
+    return new URL(rawUrl).origin === APP_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedSender(ev) {
+  const frame = ev?.senderFrame;
+  if (!frame || !isTrustedUrl(frame.url)) return false;
+  if (ev.sender && ev.sender.mainFrame && frame !== ev.sender.mainFrame) {
+    return false;
+  }
+  return true;
+}
+
+function onTrustedIpc(channel, handler) {
+  ipcMain.on(channel, (ev, ...args) => {
+    if (!isTrustedSender(ev)) {
+      console.warn(`Blocked untrusted IPC on '${channel}' from:`, ev?.senderFrame?.url);
+      return;
+    }
+    return handler(ev, ...args);
+  });
+}
+
+function handleTrustedIpc(channel, handler) {
+  ipcMain.handle(channel, (ev, ...args) => {
+    if (!isTrustedSender(ev)) {
+      console.warn(`Blocked untrusted IPC invoke on '${channel}' from:`, ev?.senderFrame?.url);
+      throw new Error("Unauthorized IPC sender");
+    }
+    return handler(ev, ...args);
+  });
+}
+
+function attachNavigationGuards(win) {
+  win.webContents.on("will-navigate", (ev, url) => {
+    if (!isTrustedUrl(url)) {
+      ev.preventDefault();
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+        shell.openExternal(url);
+      }
+    }
+  });
+  win.webContents.on("will-redirect", (ev, url) => {
+    if (!isTrustedUrl(url)) {
+      ev.preventDefault();
+    }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+}
+
 const COMPANION_SIZES = {
-  orb: { width: 72, height: 72 },
-  pill: { width: 464, height: 84 },
+  orb: { width: 82, height: 82 },
+  pill: { width: 424, height: 76 },
   drawer: { width: 404, height: 504 },
-  alert: { width: 464, height: 262 },
+  alert: { width: 448, height: 256 },
 };
 
 let mainWindow = null;
@@ -43,6 +104,7 @@ let companionState = "pill";
 let anchorRect = null; // tracks pill/orb screen rect so drawer/alert expand cleanly
 let sharedUiState = {
   companionActive: false,
+  desiredCompanionState: "pill",
   voiceMuted: false,
   dnd: false,
   micState: "idle",
@@ -185,7 +247,10 @@ function createWindow() {
   });
 
   mainWindow.once("ready-to-show", () => {
-    mainWindow.show();
+    const startFull = process.env.AEGIS_START_FULL === "1" || Boolean(process.env.AEGIS_CAPTURE_AND_QUIT);
+    if (startFull) {
+      mainWindow.show();
+    }
   });
 
   if (process.env.AEGIS_CAPTURE_AND_QUIT) {
@@ -242,12 +307,7 @@ function createWindow() {
     }
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http://") || url.startsWith("https://")) {
-      shell.openExternal(url);
-    }
-    return { action: "deny" };
-  });
+  attachNavigationGuards(mainWindow);
 
   mainWindow.loadURL(APP_URL);
 }
@@ -297,12 +357,7 @@ function createCompanionWindow() {
     }
   });
 
-  companionWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http://") || url.startsWith("https://")) {
-      shell.openExternal(url);
-    }
-    return { action: "deny" };
-  });
+  attachNavigationGuards(companionWindow);
 
   companionWindow.loadURL(`${APP_URL}/companion.html`);
   return companionWindow;
@@ -355,6 +410,8 @@ function createOverlayWindow() {
       overlayWindow.webContents.send("aegis:overlayBounds", bounds);
     }
   });
+
+  attachNavigationGuards(overlayWindow);
 
   overlayWindow.loadURL(`${APP_URL}/overlay.html`);
   return overlayWindow;
@@ -491,7 +548,7 @@ function applyCompanionStateBounds(nextState) {
 function enterCompanionMode({ inactive = false } = {}) {
   const win = createCompanionWindow();
   sharedUiState.companionActive = true;
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
     mainWindow.minimize();
   }
   const reveal = () => {
@@ -502,6 +559,10 @@ function enterCompanionMode({ inactive = false } = {}) {
     } catch {}
     broadcastSharedState();
     sendCompanionEvent({ type: "entered_companion" });
+    if (sharedUiState.desiredCompanionState === "orb") {
+      applyCompanionStateBounds("orb");
+      sendCompanionEvent({ type: "enter_background_orb" });
+    }
   };
   if (win.webContents.isLoading()) {
     win.webContents.once("did-finish-load", reveal);
@@ -521,6 +582,28 @@ function exitCompanionMode() {
     mainWindow.focus();
   }
   broadcastSharedState();
+}
+
+function openWorkspaceView(view = "live") {
+  exitCompanionMode();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const sendNav = () => mainWindow.webContents.send("aegis:navigateView", view);
+    if (mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.once("did-finish-load", sendNav);
+    } else {
+      sendNav();
+    }
+  }
+}
+
+function sendToBackgroundMode() {
+  sharedUiState.desiredCompanionState = "orb";
+  const win = createCompanionWindow();
+  enterCompanionMode({ inactive: true });
+  applyCompanionStateBounds("orb");
+  if (!win.webContents.isLoading()) {
+    sendCompanionEvent({ type: "enter_background_orb" });
+  }
 }
 
 function toggleCompanionMode() {
@@ -554,12 +637,23 @@ function rebuildTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
     {
-      label: sharedUiState.companionActive ? "Restore Full NetRunner" : "Enable Companion Mode",
-      click: () => toggleCompanionMode(),
+      label: "Talk Now (Ctrl+Shift+Space)",
+      click: () => {
+        if (!sharedUiState.companionActive) enterCompanionMode();
+        sendCompanionEvent({ type: "hotkey_ptt" });
+      },
     },
     {
-      label: "Push-to-Talk Voice (Ctrl+Shift+Space)",
-      click: () => sendCompanionEvent({ type: "hotkey_ptt" }),
+      label: sharedUiState.companionActive ? "Open Mission Control (Live Thinking)" : "Switch to Voice Companion",
+      click: () => (sharedUiState.companionActive ? openWorkspaceView("live") : enterCompanionMode()),
+    },
+    {
+      label: "View Reports",
+      click: () => openWorkspaceView("reports"),
+    },
+    {
+      label: "Background Orb Mode",
+      click: () => sendToBackgroundMode(),
     },
     { type: "separator" },
     {
@@ -581,10 +675,6 @@ function rebuildTrayMenu() {
       },
     },
     { type: "separator" },
-    {
-      label: "Show Workspace",
-      click: () => exitCompanionMode(),
-    },
     {
       label: "Quit NetRunner",
       click: () => {
@@ -616,30 +706,30 @@ function registerShortcuts() {
 }
 
 // IPC handlers
-ipcMain.on("aegis:minimize", () => mainWindow?.minimize());
-ipcMain.on("aegis:toggleMaximize", () => {
+onTrustedIpc("aegis:minimize", () => mainWindow?.minimize());
+onTrustedIpc("aegis:toggleMaximize", () => {
   if (!mainWindow) return;
   if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
 });
-ipcMain.on("aegis:close", () => {
+onTrustedIpc("aegis:close", () => {
   isQuitting = true;
   mainWindow?.close();
 });
-ipcMain.on("aegis:openExternal", (_ev, url) => {
+onTrustedIpc("aegis:openExternal", (_ev, url) => {
   if (typeof url === "string" && /^https?:\/\//i.test(url)) {
     shell.openExternal(url);
   }
 });
-ipcMain.handle("aegis:pickFolder", async (_ev, title) => {
+handleTrustedIpc("aegis:pickFolder", async (_ev, title) => {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: title || "Select Folder",
     properties: ["openDirectory"],
   });
   return res.canceled ? null : res.filePaths[0] || null;
 });
-ipcMain.handle("aegis:getToken", () => SESSION_TOKEN);
-ipcMain.handle("aegis:pickFile", async (_ev, title) => {
+handleTrustedIpc("aegis:getToken", () => SESSION_TOKEN);
+handleTrustedIpc("aegis:pickFile", async (_ev, title) => {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: title || "Select File",
     properties: ["openFile"],
@@ -648,11 +738,18 @@ ipcMain.handle("aegis:pickFile", async (_ev, title) => {
 });
 
 // Companion IPC handlers
-ipcMain.on("aegis:enterCompanion", () => enterCompanionMode());
-ipcMain.on("aegis:exitCompanion", () => exitCompanionMode());
-ipcMain.on("aegis:toggleCompanion", () => toggleCompanionMode());
-ipcMain.handle("aegis:companionSetState", (_ev, nextState) => applyCompanionStateBounds(nextState));
-ipcMain.on("aegis:companionMoveTo", (_ev, { x, y }) => {
+onTrustedIpc("aegis:enterCompanion", () => enterCompanionMode());
+onTrustedIpc("aegis:exitCompanion", () => exitCompanionMode());
+onTrustedIpc("aegis:toggleCompanion", () => toggleCompanionMode());
+onTrustedIpc("aegis:sendToBackground", () => sendToBackgroundMode());
+onTrustedIpc("aegis:openWorkspaceView", (_ev, view) => openWorkspaceView(typeof view === "string" ? view : "live"));
+handleTrustedIpc("aegis:companionSetState", (_ev, nextState) => {
+  if (nextState === "orb" || nextState === "pill") {
+    sharedUiState.desiredCompanionState = nextState;
+  }
+  return applyCompanionStateBounds(nextState);
+});
+onTrustedIpc("aegis:companionMoveTo", (_ev, { x, y }) => {
   if (!companionWindow || companionWindow.isDestroyed()) return;
   const b = companionWindow.getBounds();
   const clamped = clampToWorkArea(x, y, b.width, b.height);
@@ -661,7 +758,7 @@ ipcMain.on("aegis:companionMoveTo", (_ev, { x, y }) => {
     anchorRect = { x: clamped.x, y: clamped.y, width: b.width, height: b.height };
   }
 });
-ipcMain.handle("aegis:companionSnap", () => {
+handleTrustedIpc("aegis:companionSnap", () => {
   if (!companionWindow || companionWindow.isDestroyed()) return null;
   const b = companionWindow.getBounds();
   const display = screen.getDisplayNearestPoint({
@@ -688,37 +785,45 @@ ipcMain.handle("aegis:companionSnap", () => {
   }
   return companionWindow.getBounds();
 });
-ipcMain.handle("aegis:companionGetBounds", () => {
+handleTrustedIpc("aegis:companionGetBounds", () => {
   if (!companionWindow || companionWindow.isDestroyed()) return null;
   return companionWindow.getBounds();
 });
-ipcMain.on("aegis:syncSharedState", (_ev, patch) => {
+onTrustedIpc("aegis:syncSharedState", (_ev, patch) => {
   if (patch && typeof patch === "object") {
     sharedUiState = { ...sharedUiState, ...patch };
     broadcastSharedState();
   }
 });
-ipcMain.handle("aegis:getSharedState", () => sharedUiState);
+handleTrustedIpc("aegis:getSharedState", () => sharedUiState);
 
 // Overlay & GUI Control IPC handlers
-ipcMain.on("aegis:overlayShow", () => showOverlayWindow());
-ipcMain.on("aegis:overlayHide", () => hideOverlayWindow());
-ipcMain.handle("aegis:overlayGetBounds", () => screen.getPrimaryDisplay().workArea);
-ipcMain.on("aegis:setGuiControlActive", (_ev, active) => setGuiControlActive(Boolean(active)));
-ipcMain.handle("aegis:abortDesktopAgent", (_ev, reason) => triggerEmergencyAbort(reason || "ui_stop"));
-ipcMain.on("aegis:companionContextMenu", (ev) => {
+onTrustedIpc("aegis:overlayShow", () => showOverlayWindow());
+onTrustedIpc("aegis:overlayHide", () => hideOverlayWindow());
+handleTrustedIpc("aegis:overlayGetBounds", () => screen.getPrimaryDisplay().workArea);
+onTrustedIpc("aegis:setGuiControlActive", (_ev, active) => setGuiControlActive(Boolean(active)));
+handleTrustedIpc("aegis:abortDesktopAgent", (_ev, reason) => triggerEmergencyAbort(reason || "ui_stop"));
+onTrustedIpc("aegis:companionContextMenu", (ev) => {
   const menu = Menu.buildFromTemplate([
     {
-      label: companionState === "orb" ? "Expand Pill" : "Minimize to Orb",
+      label: companionState === "orb" ? "Expand Voice Pill" : "Background Orb Mode",
       click: () => sendCompanionEvent({ type: "toggle_orb" }),
-    },
-    {
-      label: "View Active Thread",
-      click: () => sendCompanionEvent({ type: "open_drawer" }),
     },
     {
       label: "Talk Now (PTT)",
       click: () => sendCompanionEvent({ type: "hotkey_ptt" }),
+    },
+    {
+      label: "Live Thinking & Progress",
+      click: () => openWorkspaceView("live"),
+    },
+    {
+      label: "Reports",
+      click: () => openWorkspaceView("reports"),
+    },
+    {
+      label: "Quick Thread",
+      click: () => sendCompanionEvent({ type: "open_drawer" }),
     },
     { type: "separator" },
     {
@@ -737,7 +842,7 @@ ipcMain.on("aegis:companionContextMenu", (ev) => {
     },
     { type: "separator" },
     {
-      label: "Restore Full NetRunner",
+      label: "Open Full App",
       click: () => exitCompanionMode(),
     },
   ]);
@@ -756,6 +861,9 @@ app.whenReady().then(async () => {
     createOverlayWindow();
     if (!process.env.AEGIS_CAPTURE_AND_QUIT) {
       createCompanionWindow();
+      if (process.env.AEGIS_START_FULL !== "1") {
+        enterCompanionMode();
+      }
     }
     createTray();
     registerShortcuts();

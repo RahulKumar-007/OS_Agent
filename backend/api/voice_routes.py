@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import tempfile
+from datetime import datetime
 from typing import List, Optional
 
 import numpy as np
@@ -14,6 +15,7 @@ from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSo
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from api.deps import deps
 from auth import extract_token_from_websocket, is_auth_enabled, verify_token
 from database.models import get_setting, set_setting
 from tools.base import registry
@@ -34,6 +36,16 @@ from voice.wake_word import (
 router = APIRouter()
 
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
+
+
+def _check_policy(action: str, paths: List[str]):
+    valid_paths = [p.strip() for p in paths if isinstance(p, str) and p.strip()]
+    if deps.policy_engine:
+        if not valid_paths:
+            raise HTTPException(status_code=403, detail="Policy denied: no valid path provided")
+        res = deps.policy_engine.validate_action(action, valid_paths)
+        if not res.get("allowed", False):
+            raise HTTPException(status_code=403, detail=res.get("reason", "Policy denied"))
 
 
 class VoiceTranscribeRequest(BaseModel):
@@ -112,6 +124,9 @@ async def voice_status():
 
 @router.post("/api/voice/transcribe")
 async def voice_transcribe(request: VoiceTranscribeRequest):
+    _check_policy("read_file", [request.path])
+    if request.save_to:
+        _check_policy("create_file", [request.save_to])
     tool = registry.get("transcribe_audio")
     if not tool:
         raise HTTPException(status_code=503, detail="transcribe_audio tool not available")
@@ -164,6 +179,9 @@ async def voice_transcribe_upload(
 
 @router.post("/api/voice/batch-transcribe")
 async def voice_batch_transcribe(request: VoiceBatchRequest):
+    _check_policy("read_file", [request.path])
+    if request.output_dir:
+        _check_policy("create_file", [request.output_dir])
     tool = registry.get("batch_transcribe")
     if not tool:
         raise HTTPException(status_code=503, detail="batch_transcribe tool not available")
@@ -197,12 +215,19 @@ async def voice_speak(request: TTSSpeakRequest):
 
 @router.post("/api/voice/save-speech")
 async def voice_save_speech(request: TTSSaveRequest):
+    raw_output = (request.output or "").strip()
+    if raw_output:
+        output_path = os.path.expanduser(raw_output)
+    else:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        output_path = os.path.expanduser(f"~/Music/aegis_speech_{ts}.wav")
+    _check_policy("create_file", [output_path])
     tool = registry.get("save_speech_to_file")
     if not tool:
         raise HTTPException(status_code=503, detail="save_speech_to_file tool not available")
     result = await tool.execute({
         "text": request.text,
-        "output": request.output or "",
+        "output": output_path,
         "rate": request.rate or 175,
         "voice": request.voice or "",
     })
@@ -213,6 +238,7 @@ async def voice_save_speech(request: TTSSaveRequest):
 
 @router.post("/api/voice/list-audio")
 async def voice_list_audio(request: AudioLibRequest):
+    _check_policy("browse_directory", [request.path])
     tool = registry.get("list_audio_files")
     if not tool:
         raise HTTPException(status_code=503, detail="list_audio_files tool not available")
@@ -230,6 +256,7 @@ async def voice_list_audio(request: AudioLibRequest):
 
 @router.post("/api/voice/audio-info")
 async def voice_audio_info(request: AudioInfoRequest):
+    _check_policy("read_file", [request.path])
     tool = registry.get("audio_info")
     if not tool:
         raise HTTPException(status_code=503, detail="audio_info tool not available")

@@ -13,8 +13,11 @@
     orbButton: document.getElementById("orbButton"),
     orbBadge: document.getElementById("orbBadge"),
     orbLevelRing: document.getElementById("orbLevelRing"),
+    orbProgressArc: document.getElementById("orbProgressArc"),
+    orbBgChip: document.getElementById("orbBgChip"),
     pillOrbBtn: document.getElementById("pillOrbBtn"),
     pillLevelRing: document.getElementById("pillLevelRing"),
+    pillProgressArc: document.getElementById("pillProgressArc"),
     pillCenter: document.getElementById("pillCenter"),
     pillView: document.getElementById("pillView"),
     pillStatusLabel: document.getElementById("pillStatusLabel"),
@@ -29,6 +32,11 @@
     pillPauseBtn: document.getElementById("pillPauseBtn"),
     pillStopBtn: document.getElementById("pillStopBtn"),
     pillTakeoverBtn: document.getElementById("pillTakeoverBtn"),
+    drawerBgBanner: document.getElementById("drawerBgBanner"),
+    drawerBgTitle: document.getElementById("drawerBgTitle"),
+    drawerBgPct: document.getElementById("drawerBgPct"),
+    drawerInspectBgBtn: document.getElementById("drawerInspectBgBtn"),
+    drawerDelegateBtn: document.getElementById("drawerDelegateBtn"),
     drawerExecBar: document.getElementById("drawerExecBar"),
     drawerPauseBtn: document.getElementById("drawerPauseBtn"),
     drawerStopBtn: document.getElementById("drawerStopBtn"),
@@ -79,9 +87,19 @@
     isExecPaused: false,
     messages: [], // { kind: 'user'|'agent'|'plan'|'report', text, plan, report, taskId }
     pendingAlert: null, // { kind: 'permission'|'done', taskId, plan, spokenPrompt, summary, reversibleSteps }
+    activeBgJob: null,
+    delegateNext: false,
     unreadCount: 0,
     followUpTimer: null,
   };
+
+  const MUTE_ICON_ON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+  const MUTE_ICON_OFF = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+  function renderMuteBtn(muted) {
+    if (!dom.pillMuteBtn) return;
+    dom.pillMuteBtn.innerHTML = muted ? MUTE_ICON_OFF : MUTE_ICON_ON;
+    dom.pillMuteBtn.classList.toggle("muted", Boolean(muted));
+  }
 
   let conversationId = null;
   let executionMode = "auto";
@@ -102,6 +120,7 @@
   // Instantiate submodules
   const actions = {
     sendMessage: (...args) => sendMessage(...args),
+    delegateBackground: (...args) => delegateBackground(...args),
     approveTask: (...args) => approveTask(...args),
     rejectTask: (...args) => rejectTask(...args),
     undoTask: (...args) => undoTask(...args),
@@ -182,6 +201,71 @@
         ui.setExecControlState(true, false);
         ui.setVisualStatus("executing", "Executing plan…");
       }
+      const bgJobs = Array.isArray(msg.background_jobs) ? msg.background_jobs : [];
+      state.activeBgJob = bgJobs[0] || null;
+      ui.updateBackgroundProgress(state.activeBgJob);
+    } else if (t === "bg_job_created") {
+      state.activeBgJob = msg.job || state.activeBgJob;
+      ui.updateBackgroundProgress(state.activeBgJob);
+    } else if (t === "bg_job_thinking") {
+      if (!state.activeBgJob || state.activeBgJob.id === msg.job_id) {
+        state.activeBgJob = {
+          ...(state.activeBgJob || { id: msg.job_id, status: "running" }),
+          status: msg.status || state.activeBgJob?.status || "running",
+          progress_current: msg.progress_current ?? state.activeBgJob?.progress_current ?? 0,
+          progress_total: msg.progress_total ?? state.activeBgJob?.progress_total ?? 1,
+          current_step: msg.current_step || msg.entry?.message || state.activeBgJob?.current_step || "Working…",
+        };
+        ui.updateBackgroundProgress(state.activeBgJob);
+      }
+    } else if (t === "bg_job_progress") {
+      if (!state.activeBgJob || state.activeBgJob.id === msg.job_id) {
+        state.activeBgJob = {
+          ...(state.activeBgJob || { id: msg.job_id }),
+          id: msg.job_id,
+          status: "running",
+          progress_current: msg.progress_current ?? 0,
+          progress_total: msg.progress_total ?? 1,
+          percent: msg.percent,
+          current_step: msg.current_step || "Working…",
+        };
+        ui.updateBackgroundProgress(state.activeBgJob);
+      }
+    } else if (t === "bg_job_completed") {
+      if (state.activeBgJob?.id === msg.job_id) {
+        state.activeBgJob = null;
+        ui.updateBackgroundProgress(null);
+      }
+      state.messages.push({
+        kind: "agent",
+        text: `Report ready: ${msg.title || "Background Task"}\n${msg.summary || ""}`,
+      });
+      drawer.renderMessages();
+      if (state.uiState === "orb") {
+        state.unreadCount += 1;
+        ui.renderBadge();
+      }
+    } else if (t === "bg_job_failed") {
+      if (state.activeBgJob?.id === msg.job_id) {
+        state.activeBgJob = null;
+        ui.updateBackgroundProgress(null);
+      }
+      state.messages.push({
+        kind: "agent",
+        text: `Background task failed: ${msg.title || msg.job_id}\n${msg.error || "Unknown error"}`,
+      });
+      drawer.renderMessages();
+      if (state.uiState === "orb") {
+        state.unreadCount += 1;
+        ui.renderBadge();
+      }
+      voice.returnToRestingMicMode();
+    } else if (t === "bg_job_cancelled") {
+      if (state.activeBgJob?.id === msg.job_id) {
+        state.activeBgJob = null;
+        ui.updateBackgroundProgress(null);
+      }
+      voice.returnToRestingMicMode();
     } else if (t === "user_message") {
       conversationId = msg.conversation_id || conversationId;
       dom.drawerConvTag.textContent = conversationId ? conversationId.slice(0, 8) : "Live";
@@ -281,6 +365,8 @@
         msg.summary || "",
         spoken,
         msg.reversible_steps || 0,
+        msg.source || "task",
+        msg.status || "completed",
       );
     } else if (t === "rejected") {
       if (state.pendingAlert?.taskId === msg.task_id) dismissAlert();
@@ -404,18 +490,25 @@
     }
   }
 
-  function triggerCompletionAlert(taskId, title, summary, spoken, reversibleSteps) {
+  function triggerCompletionAlert(taskId, title, summary, spoken, reversibleSteps, source = "task", status = "completed") {
     clearAlertTimers();
-    state.pendingAlert = { kind: "done", taskId, summary, reversibleSteps };
+    const isFailed = status === "failed";
+    state.pendingAlert = { kind: isFailed ? "error" : "done", taskId, summary, reversibleSteps, source };
 
-    dom.alertView.className = "alert-view kind-done";
-    dom.alertBadge.textContent = "DONE";
+    dom.alertView.className = isFailed ? "alert-view risk-destructive" : "alert-view kind-done";
+    dom.alertBadge.textContent = isFailed
+      ? "FAILED"
+      : (source === "background" ? "REPORT READY" : "DONE");
     dom.alertTitle.textContent = title;
     dom.alertBody.textContent = summary;
-    dom.alertHint.textContent = reversibleSteps > 0 ? '🎙️ Say "undo that" or ask a follow-up' : "";
+    dom.alertHint.textContent = isFailed
+      ? 'Tap Inspect to see the thinking trace'
+      : (source === "background"
+          ? 'Say "open report" or tap View Report'
+          : (reversibleSteps > 0 ? 'Say "undo that" or ask a follow-up' : ""));
 
     dom.alertActions.innerHTML = "";
-    if (reversibleSteps > 0) {
+    if (!isFailed && reversibleSteps > 0) {
       const undoBtn = document.createElement("button");
       undoBtn.className = "d-btn";
       undoBtn.textContent = "Undo";
@@ -423,9 +516,16 @@
       dom.alertActions.appendChild(undoBtn);
     }
     const viewBtn = document.createElement("button");
-    viewBtn.className = "d-btn primary";
-    viewBtn.textContent = "View Thread";
-    viewBtn.onclick = () => ui.setUiState("drawer");
+    viewBtn.className = isFailed ? "d-btn danger" : "d-btn primary";
+    viewBtn.textContent = (!isFailed && source === "background") ? "View Report" : "Inspect";
+    viewBtn.onclick = () => {
+      dismissAlert();
+      if (source === "background") {
+        window.aegisDesktop?.openWorkspaceView?.(isFailed ? "live" : "reports");
+      } else {
+        ui.setUiState("drawer");
+      }
+    };
     dom.alertActions.appendChild(viewBtn);
 
     if (state.uiState !== "drawer") {
@@ -434,7 +534,7 @@
         if (state.uiState === "alert" && state.pendingAlert?.kind === "done") {
           dismissAlert();
         }
-      }, 9000);
+      }, 11000);
     }
     if (state.config.auto_speak_completion !== false && spoken) {
       voice.speakText(spoken, {
@@ -454,6 +554,47 @@
   }
 
   dom.alertDismissBtn.onclick = dismissAlert;
+
+  async function delegateBackground(text, { autoBackground = true } = {}) {
+    const clean = (text || "").trim();
+    if (!clean) return;
+    state.messages.push({ kind: "user", text: clean });
+    drawer.renderMessages();
+    ui.setVisualStatus("thinking", "Starting background task…");
+    try {
+      const res = await fetch(`${API_BASE}/api/background/delegate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction: clean, save_report: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = data.detail || "Failed to start background task";
+        state.messages.push({ kind: "agent", text: `Error: ${err}` });
+        drawer.renderMessages();
+        await voice.speakText(`Could not start that task: ${err}`);
+        return;
+      }
+      const job = data.job;
+      state.activeBgJob = job;
+      ui.updateBackgroundProgress(job);
+      state.messages.push({
+        kind: "agent",
+        text: `Working in the background: ${job.title}. Open Mission Control anytime to inspect my thinking.`,
+      });
+      drawer.renderMessages();
+      await voice.speakText(
+        `Got it. I'll handle ${job.title} in the background and alert you when the report is ready.`
+      );
+      if (autoBackground) {
+        await ui.setUiState("orb");
+      }
+    } catch {
+      state.messages.push({ kind: "agent", text: "Error: Backend offline." });
+      drawer.renderMessages();
+      ui.setVisualStatus("idle", "Backend offline");
+    }
+  }
 
   // ── Actions (Chat / Redirect / Approve / Reject / Undo) ───────
   function sendMessage(text) {
@@ -617,20 +758,34 @@
   if (dom.pillTakeoverBtn) dom.pillTakeoverBtn.onclick = takeoverExecution;
   if (dom.drawerTakeoverBtn) dom.drawerTakeoverBtn.onclick = takeoverExecution;
 
-  dom.pillMuteBtn.onclick = () => {
-    state.config.voice_muted = !state.config.voice_muted;
-    tts.muted = state.config.voice_muted;
-    if (state.config.voice_muted) tts.stop();
-    dom.pillMuteBtn.textContent = state.config.voice_muted ? "🔇" : "🔊";
-    dom.pillMuteBtn.classList.toggle("muted", state.config.voice_muted);
-    window.aegisDesktop?.syncSharedState?.({ voiceMuted: state.config.voice_muted });
-  };
+  if (dom.pillMuteBtn) {
+    dom.pillMuteBtn.onclick = () => {
+      state.config.voice_muted = !state.config.voice_muted;
+      tts.muted = state.config.voice_muted;
+      if (state.config.voice_muted) tts.stop();
+      renderMuteBtn(state.config.voice_muted);
+      window.aegisDesktop?.syncSharedState?.({ voiceMuted: state.config.voice_muted });
+    };
+  }
 
-  dom.pillThreadBtn.onclick = () => ui.setUiState(state.uiState === "drawer" ? "pill" : "drawer");
+  if (dom.drawerInspectBgBtn) {
+    dom.drawerInspectBgBtn.onclick = () => window.aegisDesktop?.openWorkspaceView?.("live");
+  }
+  if (dom.drawerDelegateBtn) {
+    dom.drawerDelegateBtn.onclick = () => {
+      state.delegateNext = !state.delegateNext;
+      dom.drawerDelegateBtn.classList.toggle("active", state.delegateNext);
+      dom.drawerInput.placeholder = state.delegateNext
+        ? "Describe background task to delegate…"
+        : "Delegate a task or speak…";
+    };
+  }
+
+  if (dom.pillThreadBtn) dom.pillThreadBtn.onclick = () => ui.setUiState(state.uiState === "drawer" ? "pill" : "drawer");
   dom.drawerCloseBtn.onclick = () => ui.setUiState("pill");
   dom.pillMinBtn.onclick = () => ui.setUiState("orb");
-  dom.pillRestoreBtn.onclick = () => window.aegisDesktop?.exitCompanion?.();
-  dom.drawerRestoreBtn.onclick = () => window.aegisDesktop?.exitCompanion?.();
+  dom.pillRestoreBtn.onclick = () => window.aegisDesktop?.openWorkspaceView?.("live");
+  dom.drawerRestoreBtn.onclick = () => window.aegisDesktop?.openWorkspaceView?.("live");
   dom.drawerNewBtn.onclick = () => {
     conversationId = null;
     state.messages = [];
@@ -643,6 +798,13 @@
     const val = dom.drawerInput.value.trim();
     if (!val) return;
     dom.drawerInput.value = "";
+    if (state.delegateNext) {
+      state.delegateNext = false;
+      dom.drawerDelegateBtn?.classList.remove("active");
+      dom.drawerInput.placeholder = "Delegate a task or speak…";
+      delegateBackground(val, { autoBackground: true });
+      return;
+    }
     sendMessage(val);
   };
 
@@ -664,8 +826,7 @@
     if (typeof st.voiceMuted === "boolean") {
       state.config.voice_muted = st.voiceMuted;
       tts.muted = st.voiceMuted;
-      dom.pillMuteBtn.textContent = st.voiceMuted ? "🔇" : "🔊";
-      dom.pillMuteBtn.classList.toggle("muted", st.voiceMuted);
+      renderMuteBtn(st.voiceMuted);
     }
     if (typeof st.dnd === "boolean") {
       state.config.dnd = st.dnd;
@@ -696,6 +857,8 @@
       ui.setUiState(state.uiState === "orb" ? "pill" : "orb");
     } else if (evt.type === "open_drawer") {
       ui.setUiState("drawer");
+    } else if (evt.type === "enter_background_orb") {
+      ui.setUiState("orb");
     } else if (evt.type === "entered_companion") {
       loadStatusAndWarmup();
     } else if (evt.type === "hotkey_abort") {
@@ -714,8 +877,7 @@
         state.config = { ...state.config, ...(data.config || {}) };
         tts.muted = Boolean(state.config.voice_muted);
         tts.chimesEnabled = state.config.chimes_enabled !== false;
-        dom.pillMuteBtn.textContent = state.config.voice_muted ? "🔇" : "🔊";
-        dom.pillMuteBtn.classList.toggle("muted", Boolean(state.config.voice_muted));
+        renderMuteBtn(Boolean(state.config.voice_muted));
 
         const ww = data.wake_word || {};
         state.wakeWordEnrolled = Boolean(ww.enrolled);
@@ -746,7 +908,13 @@
   }
 
   connectChatWs();
-  ui.setUiState("pill");
   drawer.renderMessages();
+  if (window.aegisDesktop?.getSharedState) {
+    window.aegisDesktop.getSharedState()
+      .then((st) => ui.setUiState(st?.desiredCompanionState === "orb" ? "orb" : "pill"))
+      .catch(() => ui.setUiState("pill"));
+  } else {
+    ui.setUiState("pill");
+  }
   loadStatusAndWarmup();
 })();

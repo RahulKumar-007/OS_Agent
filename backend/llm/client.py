@@ -6,6 +6,7 @@ User configures base_url and model name — that's it.
 import asyncio
 import httpx
 import json
+import os
 import yaml
 from typing import Optional, Dict, List
 
@@ -21,6 +22,7 @@ class LLMClient:
         self.temperature = 0.3
         self.max_tokens = 4096
         self.provider = "lmstudio"
+        self.api_key: Optional[str] = os.environ.get("AEGIS_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or None
         self._config_path = config_path
         self._client: Optional[httpx.AsyncClient] = None
         self._client_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -64,7 +66,19 @@ class LLMClient:
         self.vision_model = llm_config.get("vision_model")
         self.temperature = llm_config.get("temperature", 0.3)
         self.max_tokens = llm_config.get("max_tokens", 4096)
+        cfg_key = llm_config.get("api_key")
+        if cfg_key:
+            self.api_key = str(cfg_key).strip()
+        elif not self.api_key:
+            self.api_key = os.environ.get("AEGIS_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY") or None
         self._json_object_unsupported = False
+
+    def _headers(self) -> Dict[str, str]:
+        """Build HTTP headers, attaching Bearer auth if an API key is configured."""
+        headers: Dict[str, str] = {}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
     def save_config(self, config_path: Optional[str] = None) -> bool:
         """Persist current LLM config back to config.yaml."""
@@ -132,37 +146,44 @@ class LLMClient:
         url = f"{self.base_url}/chat/completions"
 
         client = self._get_client()
-        try:
-            response = await client.post(url, json=payload)
-            response.raise_for_status()
-            data = response.json()
+        headers = self._headers()
+        retryable_statuses = {429, 502, 503, 504}
+        max_retries = 2
+        for attempt in range(max_retries + 1):
+            try:
+                response = await client.post(url, json=payload, headers=headers)
+                if response.status_code in retryable_statuses and attempt < max_retries:
+                    await asyncio.sleep(0.5 * (2 ** attempt))
+                    continue
+                response.raise_for_status()
+                data = response.json()
 
-            return {
-                "content": data["choices"][0]["message"]["content"],
-                "usage": data.get("usage", {}),
-                "raw": data,
-            }
-        except httpx.ConnectError:
-            return {
-                "content": "",
-                "error": f"Cannot connect to LLM at {self.base_url}. Is your LLM server running?",
-                "usage": {},
-                "raw": {},
-            }
-        except httpx.HTTPStatusError as e:
-            return {
-                "content": "",
-                "error": f"LLM returned HTTP {e.response.status_code}: {e.response.text}",
-                "usage": {},
-                "raw": {},
-            }
-        except Exception as e:
-            return {
-                "content": "",
-                "error": f"LLM error: {str(e)}",
-                "usage": {},
-                "raw": {},
-            }
+                return {
+                    "content": data["choices"][0]["message"]["content"],
+                    "usage": data.get("usage", {}),
+                    "raw": data,
+                }
+            except httpx.ConnectError:
+                return {
+                    "content": "",
+                    "error": f"Cannot connect to LLM at {self.base_url}. Is your LLM server running?",
+                    "usage": {},
+                    "raw": {},
+                }
+            except httpx.HTTPStatusError as e:
+                return {
+                    "content": "",
+                    "error": f"LLM returned HTTP {e.response.status_code}: {e.response.text}",
+                    "usage": {},
+                    "raw": {},
+                }
+            except Exception as e:
+                return {
+                    "content": "",
+                    "error": f"LLM error: {str(e)}",
+                    "usage": {},
+                    "raw": {},
+                }
 
     async def stream_chat(
         self,
@@ -171,11 +192,16 @@ class LLMClient:
         max_tokens: Optional[int] = None,
         response_format: Optional[Dict] = None,
         model_override: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
     ):
         """
         Stream chat completion tokens from an OpenAI-compatible endpoint.
         Yields dicts: {"type": "token", "content": str} or {"type": "error", "error": str} or {"type": "done", "content": str}.
         """
+        effective_reasoning = reasoning_effort
+        if effective_reasoning is None and self.provider == "lmstudio":
+            effective_reasoning = "none"
+
         payload = {
             "model": model_override or self.model,
             "messages": messages,
@@ -185,13 +211,16 @@ class LLMClient:
         }
         if response_format:
             payload["response_format"] = response_format
+        if effective_reasoning is not None:
+            payload["reasoning_effort"] = effective_reasoning
 
         url = f"{self.base_url}/chat/completions"
         full_content = []
+        usage = {}
 
         client = self._get_client()
         try:
-            async with client.stream("POST", url, json=payload) as response:
+            async with client.stream("POST", url, json=payload, headers=self._headers()) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line or not line.startswith("data:"):
@@ -201,14 +230,32 @@ class LLMClient:
                         break
                     try:
                         chunk = json.loads(data_str)
-                        delta = chunk.get("choices", [{}])[0].get("delta", {})
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        delta = choices[0].get("delta", {}) if choices else {}
                         piece = delta.get("content") or ""
                         if piece:
                             full_content.append(piece)
                             yield {"type": "token", "content": piece}
                     except json.JSONDecodeError:
                         continue
-            yield {"type": "done", "content": "".join(full_content)}
+            joined = "".join(full_content)
+            if not joined.strip():
+                fb = await self.chat(
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    response_format=response_format,
+                    model_override=model_override,
+                    reasoning_effort=effective_reasoning,
+                )
+                fb_content = fb.get("content") or ""
+                if fb_content:
+                    yield {"type": "token", "content": fb_content}
+                    yield {"type": "done", "content": fb_content, "usage": fb.get("usage") or usage}
+                    return
+            yield {"type": "done", "content": joined, "usage": usage}
         except httpx.ConnectError:
             yield {
                 "type": "error",
@@ -282,6 +329,10 @@ class LLMClient:
             chat_kwargs["max_tokens"] = max_tokens
         if reasoning_effort is not None:
             chat_kwargs["reasoning_effort"] = reasoning_effort
+
+        # LM Studio rejects response_format={"type": "json_object"} with HTTP 400; skip wasted round-trip.
+        if self.provider == "lmstudio":
+            self._json_object_unsupported = True
 
         # Try with response_format first unless this endpoint already rejected json_object
         if not self._json_object_unsupported:
@@ -381,7 +432,7 @@ class LLMClient:
         url = f"{self.base_url}/models"
         client = self._get_client()
         try:
-            response = await client.get(url, timeout=10.0)
+            response = await client.get(url, headers=self._headers(), timeout=10.0)
             response.raise_for_status()
             data = response.json()
             models = [m.get("id", "unknown") for m in data.get("data", [])]

@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("aegisDesktop", {
   enterCompanion: () => ipcRenderer.send("aegis:enterCompanion"),
   exitCompanion: () => ipcRenderer.send("aegis:exitCompanion"),
   toggleCompanion: () => ipcRenderer.send("aegis:toggleCompanion"),
+  sendToBackground: () => ipcRenderer.send("aegis:sendToBackground"),
+  openWorkspaceView: (view) => ipcRenderer.send("aegis:openWorkspaceView", view || "live"),
   setCompanionState: (state) => ipcRenderer.invoke("aegis:companionSetState", state),
   moveCompanionTo: (x, y) => ipcRenderer.send("aegis:companionMoveTo", { x, y }),
   snapCompanion: () => ipcRenderer.invoke("aegis:companionSnap"),
@@ -34,6 +36,11 @@ contextBridge.exposeInMainWorld("aegisDesktop", {
     const handler = (_ev, evt) => cb(evt);
     ipcRenderer.on("aegis:companionEvent", handler);
     return () => ipcRenderer.removeListener("aegis:companionEvent", handler);
+  },
+  onNavigateView: (cb) => {
+    const handler = (_ev, view) => cb(view);
+    ipcRenderer.on("aegis:navigateView", handler);
+    return () => ipcRenderer.removeListener("aegis:navigateView", handler);
   },
 
   // Skydive Overlay & GUI Control APIs

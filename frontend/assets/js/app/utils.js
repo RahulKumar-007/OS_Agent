@@ -3,10 +3,9 @@
  * Loaded before alpine-components.js and feature modules.
  */
 
-const API_BASE =
-  window.location.protocol.startsWith("http") && window.location.port === "8000"
-    ? window.location.origin
-    : "http://127.0.0.1:8000";
+const API_BASE = window.location.protocol.startsWith("http")
+  ? window.location.origin
+  : "http://127.0.0.1:8000";
 const API = API_BASE;
 
 // ─── Toast Notifications ────────────────────────

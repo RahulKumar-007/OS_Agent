@@ -122,12 +122,35 @@ async def init_db():
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
 
+            CREATE TABLE IF NOT EXISTS background_jobs (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                instruction TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'agent_task',
+                folder_path TEXT,
+                status TEXT NOT NULL DEFAULT 'queued',
+                progress_current INTEGER NOT NULL DEFAULT 0,
+                progress_total INTEGER NOT NULL DEFAULT 0,
+                current_step TEXT,
+                thinking_json TEXT,
+                summaries_json TEXT,
+                report_markdown TEXT,
+                report_path TEXT,
+                spoken_summary TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+                completed_at TEXT
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
             CREATE INDEX IF NOT EXISTS idx_executions_task_id ON executions(task_id);
             CREATE INDEX IF NOT EXISTS idx_file_index_extension ON file_index(extension);
             CREATE INDEX IF NOT EXISTS idx_file_index_path ON file_index(path);
             CREATE INDEX IF NOT EXISTS idx_conv_turns_conv_id ON conversation_turns(conversation_id);
             CREATE INDEX IF NOT EXISTS idx_undo_log_task_id ON undo_log(task_id);
+            CREATE INDEX IF NOT EXISTS idx_bg_jobs_status ON background_jobs(status);
+            CREATE INDEX IF NOT EXISTS idx_bg_jobs_created ON background_jobs(created_at DESC);
         """)
         # Migrate existing tasks table safely if conversation_id column is missing
         cursor = await db.execute("PRAGMA table_info(tasks)")

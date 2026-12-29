@@ -177,7 +177,16 @@ async def system_processes(tree: bool = False, limit: int = 200):
 
 
 @router.post("/api/system/kill")
-async def system_kill_process(pid: int, force: bool = False):
+async def system_kill_process(pid: int, force: bool = False, confirmed: bool = False):
+    if deps.policy_engine:
+        pol = deps.policy_engine.validate_action("kill_process", [])
+        if not pol.get("allowed", False):
+            raise HTTPException(status_code=403, detail=pol.get("reason", "Policy denied kill_process"))
+        if pol.get("requires_approval") and not confirmed:
+            raise HTTPException(
+                status_code=403,
+                detail="Killing a process requires explicit confirmation (pass confirmed=true).",
+            )
     tool = registry.get("kill_process")
     if not tool:
         raise HTTPException(status_code=503, detail="kill_process tool not available")
@@ -261,6 +270,8 @@ async def config_list_dotfiles():
     result = []
     for f in common:
         full = os.path.join(home, f)
+        if deps.policy_engine and not deps.policy_engine.validate(full, "read_file")["allowed"]:
+            continue
         if os.path.exists(full):
             stat = os.stat(full)
             result.append({
@@ -270,9 +281,13 @@ async def config_list_dotfiles():
                 "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(),
             })
     config_dir = os.path.join(home, ".config")
-    if os.path.isdir(config_dir):
+    if os.path.isdir(config_dir) and (
+        not deps.policy_engine or deps.policy_engine.validate(config_dir, "read_file")["allowed"]
+    ):
         for item in sorted(os.listdir(config_dir))[:30]:
             full = os.path.join(config_dir, item)
+            if deps.policy_engine and not deps.policy_engine.validate(full, "read_file")["allowed"]:
+                continue
             if os.path.isdir(full):
                 result.append({"path": full, "name": f".config/{item}", "is_dir": True})
     return {"dotfiles": result, "count": len(result)}

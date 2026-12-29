@@ -89,17 +89,42 @@ def check_x11() -> CheckResult:
     if session_type == "wayland" or wayland_display:
         details.append("Running under Wayland/XWayland; XTest input may be restricted to XWayland windows.")
 
+    import ctypes.util
+
+    has_libx11 = ctypes.util.find_library("X11") is not None
+    has_libxtst = ctypes.util.find_library("Xtst") is not None
+    if not has_libx11:
+        try:
+            ctypes.CDLL("libX11.so.6")
+            has_libx11 = True
+        except OSError:
+            pass
+    if not has_libxtst:
+        try:
+            ctypes.CDLL("libXtst.so.6")
+            has_libxtst = True
+        except OSError:
+            pass
+
     has_xlib = importlib.util.find_spec("Xlib") is not None
     has_xdotool = shutil.which("xdotool") is not None
     has_xprop = shutil.which("xprop") is not None
 
-    if not has_xlib and not has_xdotool:
+    if not has_libx11 or not has_libxtst:
+        missing = []
+        if not has_libx11:
+            missing.append("libX11.so.6")
+        if not has_libxtst:
+            missing.append("libXtst.so.6")
         return CheckResult(
             name="x11",
-            status="warn",
-            summary=f"DISPLAY={display} is set, but neither python-xlib nor xdotool is installed.",
-            details=details + ["Install python3-xlib or xdotool for X11 input and window control."],
+            status="fail",
+            summary=f"DISPLAY={display} is set, but required native libraries are missing: {', '.join(missing)}.",
+            details=details + ["Install libx11-6 and libxtst6 for AEGIS's ctypes X11/XTest backend."],
         )
+
+    if not has_xlib and not has_xdotool:
+        details.append("Note: python-xlib/xdotool not installed (optional; native libX11/libXtst backend is available).")
 
     if has_xprop:
         try:

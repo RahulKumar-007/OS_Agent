@@ -6,13 +6,13 @@
     <title>NetRunner — Autonomous OS Intelligence</title>
     <link rel="icon" type="image/svg+xml" href="/assets/aegis.svg" />
     <link rel="stylesheet" href="/vendor/xterm.css" />
-    <link rel="stylesheet" href="/styles.css?v=20261216" />
+    <link rel="stylesheet" href="/styles.css?v=20261229" />
     <script defer src="/vendor/alpine.min.js"></script>
 </head>
 <body>
 <div class="app-shell" id="appShell">
 
-    <!-- ══ NATIVE CUSTOM TITLEBAR (Draggable Desktop Chrome) ══ -->
+    <!-- ══ NATIVE CUSTOM TITLEBAR (Decluttered Linear/Raycast Chrome) ══ -->
     <header class="app-titlebar" id="appTitlebar">
         <div class="titlebar-left">
             <button class="icon-btn sidebar-toggle" id="sidebarToggle" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
@@ -21,52 +21,38 @@
             <div class="brand-lockup">
                 <img src="/assets/aegis.svg" alt="" class="brand-icon" />
                 <span class="brand-name">NetRunner</span>
-                <span class="brand-badge">OS AGENT</span>
+                <span class="brand-badge">VOICE OS</span>
             </div>
         </div>
 
         <button class="cmd-trigger" id="cmdPaletteBtn" title="Command Palette (Ctrl+K)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <span>Jump to view, action, or search…</span>
+            <span>Search views, reports, or delegate…</span>
             <kbd>Ctrl K</kbd>
         </button>
 
         <div class="titlebar-right">
-            <div class="vitals-tray" id="vitalsTray">
-                <div class="vt-item" title="CPU Usage">
-                    <span class="vt-label">CPU</span>
-                    <div class="vt-bar-bg"><div class="vt-bar-fill" id="vtCpuBar" style="width:0%"></div></div>
-                    <span class="vt-value" id="vtCpuVal">--%</span>
-                </div>
-                <div class="vt-item" title="Memory Usage">
-                    <span class="vt-label">RAM</span>
-                    <div class="vt-bar-bg"><div class="vt-bar-fill" id="vtRamBar" style="width:0%"></div></div>
-                    <span class="vt-value" id="vtRamVal">--%</span>
-                </div>
-                <div class="vt-item" title="Disk Usage">
-                    <span class="vt-label">DISK</span>
-                    <div class="vt-bar-bg"><div class="vt-bar-fill" id="vtDiskBar" style="width:0%"></div></div>
-                    <span class="vt-value" id="vtDiskVal">--%</span>
-                </div>
-                <div class="vt-item" title="Network Downlink">
-                    <span class="vt-label">NET</span>
-                    <span class="vt-value" id="vtNetVal">-- KB/s</span>
-                </div>
-                <div class="vt-item vt-llm" id="vtLlmItem" title="Local LLM Status">
-                    <span class="vt-label">LLM</span>
-                    <span class="vt-value" id="vtLlmStatus">checking…</span>
-                </div>
+            <!-- Hidden telemetry hooks kept so Monitor / health checks continue updating seamlessly -->
+            <div class="vitals-tray vitals-tray-hidden" id="vitalsTray" aria-hidden="true">
+                <div class="vt-item"><span class="vt-label">CPU</span><div class="vt-bar-bg"><div class="vt-bar-fill" id="vtCpuBar" style="width:0%"></div></div><span class="vt-value" id="vtCpuVal">--%</span></div>
+                <div class="vt-item"><span class="vt-label">RAM</span><div class="vt-bar-bg"><div class="vt-bar-fill" id="vtRamBar" style="width:0%"></div></div><span class="vt-value" id="vtRamVal">--%</span></div>
+                <div class="vt-item"><span class="vt-label">DISK</span><div class="vt-bar-bg"><div class="vt-bar-fill" id="vtDiskBar" style="width:0%"></div></div><span class="vt-value" id="vtDiskVal">--%</span></div>
+                <div class="vt-item"><span class="vt-label">NET</span><span class="vt-value" id="vtNetVal">-- KB/s</span></div>
                 <span id="vtUptime" style="display:none"></span>
             </div>
 
-            <button class="voice-pill" id="companionModeBtn" title="Switch to Floating Companion Mode (Ctrl+Shift+A)">
+            <div class="titlebar-llm-pill" id="vtLlmItem" title="Local LLM Status">
+                <span class="vt-llm-dot"></span>
+                <span class="vt-value" id="vtLlmStatus">Checking…</span>
+            </div>
+
+            <button class="voice-pill voice-pill-primary" id="companionModeBtn" title="Switch to Floating Voice Companion (Ctrl+Shift+A)">
                 <span class="voice-dot"></span>
-                <span>Companion</span>
+                <span>Voice Orb</span>
             </button>
 
-            <button class="voice-pill" id="jarvisVoiceToggle" title="Toggle Voice Feedback">
-                <span class="voice-dot"></span>
-                <span id="jarvisVoiceLabel">Voice</span>
+            <button class="voice-pill voice-pill-subtle" id="jarvisVoiceToggle" title="Toggle Voice Feedback">
+                <span id="jarvisVoiceLabel">Audio</span>
             </button>
 
             <div class="win-controls" id="winControls">
@@ -86,73 +72,83 @@
     <!-- ══ WORKSPACE BODY ══ -->
     <div class="app-body" id="app">
 
-        <!-- Left Navigation Rail -->
+        <!-- Decluttered Left Navigation Rail -->
         <aside class="sidebar" id="sidebar">
             <nav class="sidebar-nav">
                 <div class="nav-group">
-                    <div class="nav-group-label">Workspace</div>
-                    <button class="nav-item active" data-page="chat" id="nav-chat">
+                    <div class="nav-group-label">Companion</div>
+                    <button class="nav-item active" data-page="live" id="nav-live">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l2.5 2.5"/></svg>
+                        <span>Live Thinking</span>
+                        <span class="nav-badge hidden" id="navLiveBadge">0</span>
+                    </button>
+                    <button class="nav-item" data-page="reports" id="nav-reports">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                        <span>Reports</span>
+                        <span class="nav-badge subtle hidden" id="navReportsBadge">0</span>
+                    </button>
+                    <button class="nav-item" data-page="chat" id="nav-chat">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                         <span>Command</span>
                     </button>
                     <button class="nav-item" data-page="explorer" id="nav-explorer">
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                        <span>Explorer</span>
-                    </button>
-                    <button class="nav-item" data-page="knowledge" id="nav-knowledge">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-                        <span>Knowledge</span>
-                    </button>
-                    <button class="nav-item" data-page="webintel" id="nav-webintel">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                        <span>Web Intel</span>
+                        <span>Files</span>
                     </button>
                 </div>
 
-                <div class="nav-group">
-                    <div class="nav-group-label">System</div>
-                    <button class="nav-item" data-page="system" id="nav-system">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-                        <span>Monitor</span>
-                    </button>
-                    <button class="nav-item" data-page="terminal" id="nav-terminal">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                        <span>Terminal</span>
-                    </button>
-                    <button class="nav-item" data-page="scheduler" id="nav-scheduler">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                        <span>Scheduler</span>
-                    </button>
-                </div>
-
-                <div class="nav-group">
-                    <div class="nav-group-label">Extensions</div>
-                    <button class="nav-item" data-page="desktop" id="nav-desktop">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                        <span>Desktop</span>
-                    </button>
-                    <button class="nav-item" data-page="plugins" id="nav-plugins">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
-                        <span>Plugins</span>
-                    </button>
-                    <button class="nav-item" data-page="voice" id="nav-voice">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-                        <span>Voice &amp; Audio</span>
-                    </button>
-                </div>
+                <details class="nav-more-tools" id="navMoreTools">
+                    <summary class="nav-more-summary">
+                        <span>More Tools</span>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                    </summary>
+                    <div class="nav-group nav-more-inner">
+                        <button class="nav-item" data-page="desktop" id="nav-desktop">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                            <span>Desktop</span>
+                        </button>
+                        <button class="nav-item" data-page="scheduler" id="nav-scheduler">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                            <span>Scheduler</span>
+                        </button>
+                        <button class="nav-item" data-page="voice" id="nav-voice">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                            <span>Voice Studio</span>
+                        </button>
+                        <button class="nav-item" data-page="system" id="nav-system">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                            <span>Monitor</span>
+                        </button>
+                        <button class="nav-item" data-page="terminal" id="nav-terminal">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                            <span>Terminal</span>
+                        </button>
+                        <button class="nav-item" data-page="knowledge" id="nav-knowledge">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                            <span>Knowledge</span>
+                        </button>
+                        <button class="nav-item" data-page="webintel" id="nav-webintel">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
+                            <span>Web Intel</span>
+                        </button>
+                        <button class="nav-item" data-page="plugins" id="nav-plugins">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+                            <span>Plugins</span>
+                        </button>
+                        <button class="nav-item" data-page="history" id="nav-history">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/></svg>
+                            <span>History</span>
+                        </button>
+                    </div>
+                </details>
 
                 <div class="nav-group nav-group-bottom">
-                    <div class="nav-group-label">Control</div>
-                    <button class="nav-item" data-page="history" id="nav-history">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v5h5"/><path d="M3.05 13A9 9 0 1 0 6 5.3L3 8"/></svg>
-                        <span>History</span>
-                    </button>
                     <button class="nav-item" data-page="permissions" id="nav-permissions">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                         <span>Permissions</span>
                     </button>
                     <button class="nav-item" data-page="settings" id="nav-settings">
-                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                         <span>Settings</span>
                     </button>
                 </div>
@@ -176,8 +172,107 @@
         <!-- Main Workspace -->
         <main class="main-content">
 
+            <!-- ══ PAGE: LIVE THINKING & BACKGROUND MISSION CONTROL (DEFAULT) ══ -->
+            <div class="page active" id="page-live">
+                <div class="page-scroll mc-scroll">
+                    <!-- Companion Hero Strip -->
+                    <section class="mc-hero">
+                        <div class="mc-hero-left">
+                            <div class="mc-orb-preview" aria-hidden="true">
+                                <span class="mc-orb-mesh"></span>
+                                <span class="mc-orb-specular"></span>
+                            </div>
+                            <div>
+                                <div class="mc-hero-eyebrow" id="mcCompanionState">Standing by · Voice Ready</div>
+                                <h1 class="mc-hero-title">Mission Control</h1>
+                                <p class="mc-hero-sub">Delegate work by voice, send the companion into background mode, and inspect its live thinking and reports here anytime.</p>
+                            </div>
+                        </div>
+                        <div class="mc-hero-actions">
+                            <button type="button" class="btn btn-primary" id="mcTalkBtn">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                                Open Voice Mode
+                            </button>
+                            <button type="button" class="btn btn-secondary" id="mcBgOrbBtn">
+                                Background Orb
+                            </button>
+                        </div>
+                    </section>
+
+                    <!-- Delegate Background Task Composer -->
+                    <section class="mc-delegate-card">
+                        <div class="mc-delegate-head">
+                            <span class="mc-section-label">DELEGATE TO BACKGROUND</span>
+                            <label class="mc-switch-label">
+                                <input type="checkbox" id="mcAutoBgToggle" checked />
+                                <span>Minimize to orb after delegating</span>
+                            </label>
+                        </div>
+                        <form id="mcDelegateForm" class="mc-delegate-form">
+                            <input
+                                type="text"
+                                id="mcDelegateInput"
+                                class="app-input mc-delegate-input"
+                                placeholder="e.g. Look at my Resume folder, summarize each resume, and make a final report…"
+                                autocomplete="off"
+                            />
+                            <div class="mc-delegate-row">
+                                <div class="mc-folder-wrap">
+                                    <input
+                                        type="text"
+                                        id="mcDelegateFolder"
+                                        class="app-input"
+                                        placeholder="Folder path (optional — auto-detected from prompt)"
+                                    />
+                                    <button type="button" class="btn btn-secondary btn-small" id="mcPickFolderBtn">Browse</button>
+                                </div>
+                                <button type="submit" class="btn btn-primary" id="mcDelegateSubmitBtn">
+                                    Run in Background
+                                </button>
+                            </div>
+                        </form>
+                        <div class="mc-preset-row">
+                            <button type="button" class="mc-preset-chip" data-mc-preset="Summarize each resume in this folder and create a final executive report comparing strengths" data-mc-folder="~/Documents/Resumes">Resume Folder Report</button>
+                            <button type="button" class="mc-preset-chip" data-mc-preset="Review all documents in Downloads, summarize each, and write a final digest report" data-mc-folder="~/Downloads">Downloads Digest</button>
+                            <button type="button" class="mc-preset-chip" data-mc-preset="Check disk usage, memory pressure, and running processes and write a brief health report">System Health Brief</button>
+                        </div>
+                    </section>
+
+                    <!-- Split Panel: Jobs List + Live Thinking Stream -->
+                    <section class="mc-split">
+                        <div class="mc-jobs-col">
+                            <div class="mc-col-head">
+                                <span class="mc-section-label">BACKGROUND JOBS</span>
+                                <button type="button" class="btn btn-ghost btn-xs" id="mcRefreshBtn">Refresh</button>
+                            </div>
+                            <div id="bgJobsList" class="mc-jobs-list"></div>
+                        </div>
+                        <div class="mc-thinking-col">
+                            <div id="bgThinkingPanel" class="mc-thinking-panel"></div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+
+            <!-- ══ PAGE: REPORTS READER ══ -->
+            <div class="page" id="page-reports">
+                <div class="page-header">
+                    <div class="page-header-row">
+                        <div>
+                            <h2>Reports</h2>
+                            <p class="page-subtitle">Final reports compiled by your background AI companion</p>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-small" id="reportsRefreshBtn">Refresh</button>
+                    </div>
+                </div>
+                <div class="mc-reports-layout">
+                    <aside class="mc-reports-sidebar" id="reportsList"></aside>
+                    <section class="mc-report-viewer" id="reportViewer"></section>
+                </div>
+            </div>
+
             <!-- ══ PAGE: COMMAND / CHAT ══ -->
-            <div class="page active" id="page-chat" x-data="{}">
+            <div class="page" id="page-chat" x-data="{}">
                 <div class="chat-container">
 
                     <!-- Compact Voice HUD (visible when continuous voice is active) -->
@@ -1326,6 +1421,7 @@
 <script src="/assets/js/app/plugins.js"></script>
 <script src="/assets/js/app/voice-studio.js"></script>
 <script src="/assets/js/app/voice-companion.js"></script>
+<script src="/assets/js/app/background-mission.js?v=20261229"></script>
 <script src="/app.js"></script>
 </body>
 </html>

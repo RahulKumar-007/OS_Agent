@@ -364,9 +364,18 @@ async def _save_planned_task(
 
 async def _notify_run_cancelled(task_id: str, handle) -> None:
     """Mark a run cancelled in DB and broadcast cancellation/takeover events once."""
+    from agent.background_runner import background_runner
     _rc = _facade("run_controller", run_controller)
     _hub = _facade("hub", hub)
     await _rc.mark_cancelled_in_db(task_id)
+    await background_runner.sync_external_event(
+        task_id,
+        status="cancelled",
+        phase="cancelled",
+        message="Background task cancelled.",
+        current_step="Cancelled",
+        broadcast_type="bg_job_cancelled",
+    )
     if not handle.cancel_notified:
         handle.cancel_notified = True
         is_takeover = handle.state == "takeover"
@@ -384,7 +393,16 @@ async def _notify_run_cancelled(task_id: str, handle) -> None:
 
 async def _notify_report_cancelled(task_id: str, handle, report: dict) -> None:
     """Broadcast cancellation/takeover events when an executor report returns cancelled."""
+    from agent.background_runner import background_runner
     _hub = _facade("hub", hub)
+    await background_runner.sync_external_event(
+        task_id,
+        status="cancelled",
+        phase="cancelled",
+        message="Background task cancelled.",
+        current_step="Cancelled",
+        broadcast_type="bg_job_cancelled",
+    )
     if not handle.cancel_notified:
         handle.cancel_notified = True
         is_takeover = bool(report.get("user_takeover"))

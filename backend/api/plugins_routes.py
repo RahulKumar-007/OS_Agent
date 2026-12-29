@@ -90,8 +90,7 @@ async def plugin_docker_list(list_type: str = "containers", all: bool = False):
 
 @router.post("/api/plugin/docker/action")
 async def plugin_docker_action(req: DockerActionRequest):
-    targets = [t for t in (req.container, req.image) if t]
-    _check_plugin_policy("docker_action", targets)
+    _check_plugin_policy("docker_action", [])
     tool = registry.get("docker_action")
     if not tool:
         raise HTTPException(status_code=503, detail="docker_action not available")
@@ -103,7 +102,7 @@ async def plugin_docker_action(req: DockerActionRequest):
 
 @router.get("/api/plugin/docker/logs")
 async def plugin_docker_logs(container: str, tail: int = 50, since: str = ""):
-    _check_plugin_policy("docker_logs", [container] if container else [])
+    _check_plugin_policy("docker_logs", [])
     tool = registry.get("docker_logs")
     if not tool:
         raise HTTPException(status_code=503, detail="docker_logs not available")
@@ -116,8 +115,7 @@ async def plugin_docker_logs(container: str, tail: int = 50, since: str = ""):
 @router.post("/api/plugin/docker/exec")
 async def plugin_docker_exec(req: DockerExecRequest):
     cmd_paths = re.findall(r"(?:~|/)[A-Za-z0-9_.\-/]+", req.command or "")
-    targets = ([req.container] if req.container else []) + cmd_paths
-    _check_plugin_policy("docker_exec", targets)
+    _check_plugin_policy("docker_exec", cmd_paths)
     tool = registry.get("docker_exec")
     if not tool:
         raise HTTPException(status_code=503, detail="docker_exec not available")
@@ -129,7 +127,7 @@ async def plugin_docker_exec(req: DockerExecRequest):
 
 @router.post("/api/plugin/packages")
 async def plugin_packages(req: PackageRequest):
-    _check_plugin_policy("package_manager", [req.package] if req.package else [])
+    _check_plugin_policy("package_manager", [])
     tool = registry.get("package_manager")
     if not tool:
         raise HTTPException(status_code=503, detail="package_manager not available")
@@ -143,7 +141,7 @@ async def plugin_packages(req: PackageRequest):
 
 @router.post("/api/plugin/http")
 async def plugin_http_request(req: HTTPReqModel):
-    _check_plugin_policy("http_request", [req.url] if req.url else [])
+    _check_plugin_policy("http_request", [])
     tool = registry.get("http_request")
     if not tool:
         raise HTTPException(status_code=503, detail="http_request not available")

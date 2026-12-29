@@ -211,10 +211,10 @@ class PolicyEngine:
                 "reason": f"Path '{path}' is not in any allowed zone",
             }
 
-        # No restrictions configured — allow by default
+        # Fail-closed when no allowed paths are configured
         return {
-            "allowed": True,
-            "reason": "No path restrictions configured",
+            "allowed": False,
+            "reason": "No allowed paths configured (fail-closed policy)",
         }
 
     def validate_action(self, action: str, paths: List[str]) -> dict:
@@ -613,6 +613,14 @@ class PolicyEngine:
                     "risk_level": "high_risk",
                     "category": "system_settings",
                     "reason": f"System-sensitive setting '{node_name or combined_label}' in '{win_title or win_class}' requires confirmation.",
+                }
+            if tname == "mouse_click" and target_node is None and not combined_label.strip():
+                return {
+                    "allowed": True,
+                    "requires_approval": True,
+                    "risk_level": "high_risk",
+                    "category": "ungrounded_click",
+                    "reason": "Raw coordinate click without accessibility node or label grounding requires confirmation.",
                 }
             return {
                 "allowed": True,

@@ -248,6 +248,8 @@ document.addEventListener("alpine:init", () => {
             this.activeTaskId = null;
             this._streamingMsgIdx = -1;
             this._takeoverNotified = true;
+            window._mainTtsStreaming = false;
+            if (typeof _mainNeuralPlayer !== "undefined" && _mainNeuralPlayer) _mainNeuralPlayer.stop();
             setAiState("idle");
             window.aegisDesktop?.setGuiControlActive?.(false);
             this.messages.push({ kind: "agent", text: "✋ User took over control.", ts: fmtTime() });
@@ -260,6 +262,9 @@ document.addEventListener("alpine:init", () => {
             this.thinking.statusText = `Drafting execution plan (${this.thinking.tokenCount} chunks)…`;
           } else if (msg.type === "chat_token") {
             this.thinking = null;
+            if (jarvisVoiceEnabled && typeof streamJarvisPush === "function") {
+              streamJarvisPush(msg.content || "");
+            }
             if (this._streamingMsgIdx < 0 || !this.messages[this._streamingMsgIdx]) {
               this.messages.push({ kind: "agent", text: msg.content || "", ts: fmtTime() });
               this._streamingMsgIdx = this.messages.length - 1;
@@ -278,7 +283,16 @@ document.addEventListener("alpine:init", () => {
               this.messages.push({ kind: "agent", text: msg.reply || "", ts: fmtTime() });
             }
             this._streamingMsgIdx = -1;
-            setAiState("idle");
+            if (jarvisVoiceEnabled) {
+              const spoken = msg.spoken_summary || msg.reply || "";
+              if (typeof streamJarvisEnd === "function" && window._mainTtsStreaming) {
+                streamJarvisEnd(spoken);
+              } else if (spoken && typeof speakJarvis === "function") {
+                speakJarvis(spoken);
+              }
+            } else {
+              setAiState("idle");
+            }
             window.aegisDesktop?.setGuiControlActive?.(false);
             loadSystemStatus();
           } else if (msg.type === "plan") {
@@ -287,7 +301,7 @@ document.addEventListener("alpine:init", () => {
             this.liveSteps = [];
             this.conversationId = msg.conversation_id || this.conversationId;
             this.thinking = { done: true, steps: msg.plan?.steps || [], duration: elapsed, streamPreview: "", statusText: "Plan ready" };
-            this._finishPlan(msg.plan, msg.task_id, msg.auto_approved);
+            this._finishPlan(msg.plan, msg.task_id, msg.auto_approved, msg.origin);
           } else if (msg.type === "step_complete") {
             this.liveSteps.push(msg.result);
           } else if (msg.type === "execution_complete") {
@@ -306,6 +320,8 @@ document.addEventListener("alpine:init", () => {
             this.busy = false;
             this.activeTaskId = null;
             this._streamingMsgIdx = -1;
+            window._mainTtsStreaming = false;
+            if (typeof _mainNeuralPlayer !== "undefined" && _mainNeuralPlayer) _mainNeuralPlayer.stop();
             setAiState("idle");
             window.aegisDesktop?.setGuiControlActive?.(false);
             const skipDup = Boolean(msg.user_takeover && this._takeoverNotified);
@@ -319,6 +335,8 @@ document.addEventListener("alpine:init", () => {
             this.busy = false;
             this.activeTaskId = null;
             this._streamingMsgIdx = -1;
+            window._mainTtsStreaming = false;
+            if (typeof _mainNeuralPlayer !== "undefined" && _mainNeuralPlayer) _mainNeuralPlayer.stop();
             setAiState("idle");
             window.aegisDesktop?.setGuiControlActive?.(false);
             this.messages.push({
@@ -333,6 +351,8 @@ document.addEventListener("alpine:init", () => {
             this.busy = false;
             this.activeTaskId = null;
             this._streamingMsgIdx = -1;
+            window._mainTtsStreaming = false;
+            if (typeof _mainNeuralPlayer !== "undefined" && _mainNeuralPlayer) _mainNeuralPlayer.stop();
             setAiState("idle");
             window.aegisDesktop?.setGuiControlActive?.(false);
             this.messages.push({
@@ -359,24 +379,24 @@ document.addEventListener("alpine:init", () => {
       }
     },
 
-    _finishPlan(plan, taskId, backendAutoApproved = null) {
+    _finishPlan(plan, taskId, backendAutoApproved = null, origin = null) {
       const autoApprove =
-        backendAutoApproved !== null
+        backendAutoApproved != null
           ? Boolean(backendAutoApproved)
           : (permissionMode === "allow_session" ||
              (permissionMode === "allow_safe" && !plan.has_destructive_steps && plan.max_risk_tier === "read_only"));
-      setTimeout(() => {
-        this.thinking = null;
-        this.busy = false;
-        this.messages.push({ kind: "plan", plan, taskId, ts: fmtTime() });
-        if (jarvisVoiceEnabled && plan?.summary) {
-          speakJarvis(`Plan ready: ${plan.summary}`);
-        } else {
-          setAiState("speaking");
-          setTimeout(() => setAiState("idle"), 1600);
-        }
-        if (autoApprove) setTimeout(() => this.approve(taskId), 350);
-      }, 250);
+      this.thinking = null;
+      this.busy = false;
+      this.messages.push({ kind: "plan", plan, taskId, ts: fmtTime() });
+      if (autoApprove) {
+        if (origin !== "companion") this.approve(taskId);
+        return;
+      }
+      if (jarvisVoiceEnabled && plan?.summary) {
+        speakJarvis(`Plan ready: ${plan.summary}`);
+      } else {
+        setAiState("idle");
+      }
     },
 
     send() {
@@ -401,7 +421,7 @@ document.addEventListener("alpine:init", () => {
           message,
           conversation_id: this.conversationId,
           mode: this.executionMode || "auto",
-          permission_mode: permissionMode || "ask_each",
+          permission_mode: permissionMode || "allow_safe",
           origin: "main",
         }));
         return;
@@ -415,6 +435,8 @@ document.addEventListener("alpine:init", () => {
       this.messages.push({ kind: "user", text: message, ts: fmtTime() });
       this._thinkStartedAt = Date.now();
       this._streamingMsgIdx = -1;
+      window._mainTtsStreaming = false;
+      if (typeof _mainNeuralPlayer !== "undefined" && _mainNeuralPlayer) _mainNeuralPlayer.stop();
       const taskId = (crypto?.randomUUID ? crypto.randomUUID() : `t-${Date.now()}`);
       this.activeTaskId = taskId;
       this.thinking = { done: false, steps: [], duration: null, streamPreview: "", statusText: "Routing intent & selecting tools…", tokenCount: 0 };
@@ -428,7 +450,7 @@ document.addEventListener("alpine:init", () => {
           message,
           conversation_id: this.conversationId,
           mode: this.executionMode || "auto",
-          permission_mode: permissionMode || "ask_each",
+          permission_mode: permissionMode || "allow_safe",
           stream: true,
           origin: "main",
         }));
@@ -443,7 +465,7 @@ document.addEventListener("alpine:init", () => {
           message,
           conversation_id: this.conversationId,
           mode: this.executionMode || "auto",
-          permission_mode: permissionMode || "ask_each",
+          permission_mode: permissionMode || "allow_safe",
         }),
       })
         .then(async (res) => {

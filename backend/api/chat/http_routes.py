@@ -20,6 +20,8 @@ from api.chat.helpers import (
     _plan_uses_gui,
     _record_conversation_turn,
     _save_planned_task,
+    _try_execute_fast_path,
+    is_plan_auto_safe,
 )
 from api.chat.schemas import ApproveRequest, ChatRequest, _active_tasks
 from api.deps import deps
@@ -56,6 +58,20 @@ async def chat(request: ChatRequest):
     intent = "chat" if req_mode == "chat" else (
         "act" if req_mode in ("plan", "gui") else _deps.planner.classify_intent(request.message, history=history)
     )
+
+    # Sub-second deterministic fast-path for unambiguous single-step OS commands
+    if req_mode in ("auto", "plan", "gui"):
+        fp_res = await _try_execute_fast_path(
+            task_id=task_id,
+            user_message=request.message,
+            conversation_id=conversation_id,
+            perm_mode=request.permission_mode or "ask_each",
+            req_mode=req_mode,
+            origin_client="http",
+            emit_ws=False,
+        )
+        if fp_res is not None:
+            return fp_res
 
     if req_mode == "gui":
         await record_turn(conversation_id, "user", request.message, task_id=task_id)
@@ -172,6 +188,21 @@ async def chat(request: ChatRequest):
         raise HTTPException(status_code=500, detail=err_msg)
 
     plan = plan_result["plan"]
+    # Zero-step plans (e.g. clarification questions) should reply directly rather than asking for approval.
+    if not (plan.get("steps") or []):
+        reply = plan.get("summary") or "Could you clarify what you'd like me to do?"
+        await record_turn(conversation_id, "user", request.message, task_id=task_id)
+        await record_turn(conversation_id, "assistant", reply, task_id=task_id)
+        return {
+            "task_id": task_id,
+            "conversation_id": conversation_id,
+            "mode": "chat",
+            "status": "completed",
+            "reply": reply,
+            "plan": plan,
+            "usage": plan_result.get("usage", {}),
+        }
+
     await _save_planned_task(task_id, request.message, plan, conversation_id)
 
     return {
@@ -183,8 +214,7 @@ async def chat(request: ChatRequest):
             request.permission_mode == "allow_session"
             or (
                 request.permission_mode == "allow_safe"
-                and not plan.get("has_destructive_steps")
-                and plan.get("max_risk_tier") == "read_only"
+                and is_plan_auto_safe(plan, _deps.policy_engine)
             )
         ),
         "plan": plan,

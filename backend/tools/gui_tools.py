@@ -401,7 +401,10 @@ class ClickUIElementTool(Tool):
             should_try_vision = bool(use_vision) or (
                 use_vision is not False
                 and llm_client is not None
-                and bool(getattr(llm_client, "vision_model", None))
+                and bool(
+                    getattr(llm_client, "vision_model", None)
+                    or getattr(llm_client, "supports_vision", False)
+                )
                 and bool(name or role)
             )
             if should_try_vision and llm_client is not None:
@@ -560,7 +563,10 @@ class SetUITextTool(Tool):
             should_try_vision = bool(use_vision) or (
                 use_vision is not False
                 and llm_client is not None
-                and bool(getattr(llm_client, "vision_model", None))
+                and bool(
+                    getattr(llm_client, "vision_model", None)
+                    or getattr(llm_client, "supports_vision", False)
+                )
                 and bool(name)
             )
             if should_try_vision and llm_client is not None:

@@ -84,13 +84,29 @@
     };
   }
 
-  // ─── Linear Resampler & WAV Encoder (16kHz mono PCM16) ─────────
+  // ─── Anti-Aliased Downsampler & WAV Encoder (16kHz mono PCM16) ─
   function downsampleFloat32(float32, inputRate, targetRate = 16000) {
     if (!float32 || !float32.length) return new Float32Array(0);
     if (inputRate === targetRate) return float32;
     const ratio = inputRate / targetRate;
     const newLen = Math.max(1, Math.round(float32.length / ratio));
     const out = new Float32Array(newLen);
+    if (ratio > 1) {
+      // Box-average (low-pass) filter prevents aliasing when downsampling 48kHz/44.1kHz -> 16kHz
+      let offsetBuffer = 0;
+      for (let i = 0; i < newLen; i++) {
+        const nextOffset = Math.min(float32.length, Math.round((i + 1) * ratio));
+        let accum = 0;
+        let count = 0;
+        for (let j = offsetBuffer; j < nextOffset; j++) {
+          accum += float32[j];
+          count++;
+        }
+        out[i] = count > 0 ? accum / count : float32[Math.min(offsetBuffer, float32.length - 1)];
+        offsetBuffer = nextOffset;
+      }
+      return out;
+    }
     for (let i = 0; i < newLen; i++) {
       const pos = i * ratio;
       const idx = Math.floor(pos);
@@ -188,6 +204,13 @@
       this._currentSource = null;
       this._abortCtrl = null;
       this._queueId = 0;
+      this._streamActive = false;
+      this._streamQueueId = 0;
+      this._streamOpts = null;
+      this._streamBuf = "";
+      this._streamItems = [];
+      this._streamEnded = false;
+      this._streamWake = null;
       this.isSpeaking = false;
       this.muted = false;
       this.chimesEnabled = true;
@@ -234,6 +257,15 @@
 
     stop() {
       this._queueId += 1;
+      this._streamActive = false;
+      this._streamEnded = true;
+      this._streamBuf = "";
+      this._streamItems = [];
+      if (this._streamWake) {
+        const w = this._streamWake;
+        this._streamWake = null;
+        w();
+      }
       if (this._abortCtrl) {
         try { this._abortCtrl.abort(); } catch {}
         this._abortCtrl = null;
@@ -245,6 +277,178 @@
       if (this.isSpeaking) {
         this.isSpeaking = false;
         if (this.onStateChange) this.onStateChange(false);
+      }
+    }
+
+    _notifyStreamLoop() {
+      if (this._streamWake) {
+        const w = this._streamWake;
+        this._streamWake = null;
+        w();
+      }
+    }
+
+    _cleanStreamChunk(text) {
+      return String(text || "")
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/[`*_#>|]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    _enqueueStreamChunk(rawText) {
+      const clean = this._cleanStreamChunk(rawText);
+      if (!clean || !this._streamActive || !this._abortCtrl) return;
+      const opts = this._streamOpts || {};
+      const promise = this._fetchWav(
+        opts.apiBase || (typeof API_BASE !== "undefined" ? API_BASE : ""),
+        clean,
+        opts.profile || "jarvis",
+        opts.speed ?? null,
+        opts.dsp_preset || null,
+        this._abortCtrl.signal,
+      );
+      this._streamItems.push(promise);
+      this._notifyStreamLoop();
+    }
+
+    startStream(opts = {}) {
+      if (this.muted) return false;
+      this.stop();
+      this._streamActive = true;
+      this._streamEnded = false;
+      this._streamBuf = "";
+      this._streamItems = [];
+      this._streamQueueId = this._queueId;
+      this._streamOpts = opts;
+      this._abortCtrl = new AbortController();
+      this._ensureCtx();
+      this._runStreamLoop(this._streamQueueId, opts.onComplete || null);
+      return true;
+    }
+
+    pushStreamText(delta) {
+      if (!this._streamActive || this.muted || !delta) return;
+      this._streamBuf += String(delta);
+
+      // Flush complete sentences immediately so TTS overlaps LLM token generation,
+      // while skipping common abbreviations ("e.g.", "Dr.", "vs.") and numbered list prefixes ("1.").
+      const abbrevRe = /(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|e\.g|i\.e|fig|no|approx|est|vol|dept|inc|ltd|co)|\b[a-z]|\b\d+)\.$/i;
+      while (true) {
+        let searchFrom = 0;
+        let flushed = false;
+        while (searchFrom < this._streamBuf.length) {
+          const slice = this._streamBuf.slice(searchFrom);
+          const m = slice.match(/[.!?](?:\s+|$)/);
+          if (!m) break;
+          const endIdx = searchFrom + m.index + 1;
+          const consumedEnd = searchFrom + m.index + m[0].length;
+          const candidate = this._streamBuf.slice(0, endIdx).trim();
+          const hasFollowingSpace = /\s+$/.test(m[0]);
+          if (candidate.length >= 8 && !(hasFollowingSpace && abbrevRe.test(candidate))) {
+            this._streamBuf = this._streamBuf.slice(consumedEnd);
+            this._enqueueStreamChunk(candidate);
+            flushed = true;
+            break;
+          }
+          searchFrom = consumedEnd;
+        }
+        if (flushed) continue;
+
+        // For the very first chunk, also flush on an early clause boundary for low TTFA.
+        if (this._streamItems.length === 0 && !this.isSpeaking) {
+          const clauseMatch = this._streamBuf.match(/^([\s\S]{28,120}?[,;:])\s+/);
+          if (clauseMatch) {
+            const chunk = clauseMatch[1].trim();
+            this._streamBuf = this._streamBuf.slice(clauseMatch[0].length);
+            this._enqueueStreamChunk(chunk);
+            continue;
+          }
+        }
+        break;
+      }
+    }
+
+    endStream(fallbackText = "") {
+      if (!this._streamActive) {
+        if (fallbackText && !this.muted) {
+          this.speak(fallbackText, this._streamOpts || {});
+        }
+        return;
+      }
+      const tail = this._streamBuf.trim();
+      this._streamBuf = "";
+      if (tail) {
+        this._enqueueStreamChunk(tail);
+      } else if (this._streamItems.length === 0 && fallbackText) {
+        this._enqueueStreamChunk(fallbackText);
+      }
+      this._streamEnded = true;
+      this._notifyStreamLoop();
+    }
+
+    async _runStreamLoop(myQueueId, onComplete) {
+      try {
+        const ctx = this._ensureCtx();
+        while (myQueueId === this._queueId) {
+          if (this._streamItems.length === 0) {
+            if (this._streamEnded) break;
+            await new Promise((resolve) => {
+              this._streamWake = resolve;
+            });
+            continue;
+          }
+          const nextFetch = this._streamItems.shift();
+          let wavBuf = null;
+          try {
+            wavBuf = await nextFetch;
+          } catch (fetchErr) {
+            if (myQueueId !== this._queueId) break;
+            if (fetchErr?.name !== "AbortError") {
+              console.warn("Streaming Neural TTS fetch error:", fetchErr);
+            }
+            continue;
+          }
+          if (myQueueId !== this._queueId) break;
+          if (!wavBuf || wavBuf.byteLength <= 44) continue;
+
+          let audioBuf = null;
+          try {
+            audioBuf = await ctx.decodeAudioData(wavBuf.slice(0));
+          } catch (decodeErr) {
+            console.warn("Streaming Neural TTS decode error:", decodeErr);
+            continue;
+          }
+          if (myQueueId !== this._queueId) break;
+
+          if (!this.isSpeaking) {
+            this.isSpeaking = true;
+            if (this.onStateChange) this.onStateChange(true);
+          }
+
+          await new Promise((resolve) => {
+            const src = ctx.createBufferSource();
+            src.buffer = audioBuf;
+            src.connect(ctx.destination);
+            this._currentSource = src;
+            src.onended = () => {
+              if (this._currentSource === src) this._currentSource = null;
+              resolve();
+            };
+            src.start(0);
+          });
+        }
+      } catch (err) {
+        if (err?.name !== "AbortError") {
+          console.warn("Streaming Neural TTS error:", err);
+        }
+      } finally {
+        if (myQueueId === this._queueId) {
+          this._streamActive = false;
+          this.isSpeaking = false;
+          if (this.onStateChange) this.onStateChange(false);
+          if (typeof onComplete === "function") onComplete();
+        }
       }
     }
 
@@ -344,7 +548,7 @@
       this.ctx = null;
       this.proc = null;
       this.mode = "idle"; // idle | wake_armed | listening_command
-      this.whisperModel = "tiny.en";
+      this.whisperModel = "small";
       this.onMessage = null;
       this.onLevel = null;
       this.onConnectionChange = null;
@@ -410,20 +614,24 @@
       };
     }
 
-    _sendMode() {
+    _sendMode(opts = null) {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({
+        const payload = {
           type: "mode",
           mode: this.mode,
           whisper_model: this.whisperModel,
-        }));
+        };
+        if (opts && typeof opts.flush === "boolean") {
+          payload.flush = opts.flush;
+        }
+        this.ws.send(JSON.stringify(payload));
       }
     }
 
-    setMode(nextMode, whisperModel = null) {
+    setMode(nextMode, whisperModel = null, opts = null) {
       this.mode = nextMode;
       if (whisperModel) this.whisperModel = whisperModel;
-      this._sendMode();
+      this._sendMode(opts);
     }
 
     stop() {

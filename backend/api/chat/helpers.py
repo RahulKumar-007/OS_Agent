@@ -4,17 +4,338 @@ and cancellation/takeover notifications.
 """
 import asyncio
 import json
+import os
+import re
 import sys
 from datetime import datetime
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 from agent.run_controller import run_controller
 from api.chat.schemas import _GUI_CONTROL_TOOLS
 from api.deps import deps
 from api.event_hub import hub
 from database.models import get_db
-from tools.base import RISK_DESTRUCTIVE, RISK_SYSTEM_MUTATION
+from tools.base import RISK_DESTRUCTIVE, RISK_READ_ONLY, RISK_SYSTEM_MUTATION, registry as _base_registry
 from voice.neural_tts import normalize_for_speech
+
+
+# Benign basic desktop control tools that are safe to auto-run in `allow_safe` mode
+# after passing PolicyEngine checks (e.g., terminal/system apps still require approval).
+_SAFE_DESKTOP_ACTION_TOOLS = {
+    "launch_app",
+    "media_control",
+    "volume_control",
+    "focus_window",
+    "focus_ui_element",
+}
+
+_UNSAFE_OPEN_EXTS = (
+    ".desktop", ".sh", ".bash", ".zsh", ".py", ".pl", ".rb", ".php",
+    ".js", ".mjs", ".cjs", ".exe", ".appimage", ".run", ".bin", ".elf",
+    ".bat", ".cmd", ".ps1", ".vbs", ".jar", ".msi", ".deb", ".rpm",
+    ".so", ".dll",
+)
+
+_URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
+
+# Executables, shells, interpreters, terminal emulators, privilege/system/network CLIs
+# that must never be auto-launched without explicit user approval.
+_UNSAFE_LAUNCH_NAMES = {
+    # Shells & command wrappers
+    "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh",
+    "env", "exec", "nohup", "xargs", "eval", "pwsh", "powershell", "cmd",
+    # Interpreters & runtimes
+    "python", "python3", "perl", "ruby", "node", "nodejs", "php", "lua",
+    # Terminals
+    "gnome-terminal", "terminal", "xterm", "konsole", "kitty", "alacritty",
+    "wezterm", "tilix", "terminator", "xfce4-terminal", "mate-terminal",
+    "lxterminal", "urxvt", "rxvt", "foot", "ghostty", "sakura", "guake",
+    "yakuake", "tilda", "st", "hyper", "tabby", "cool-retro-term", "rio", "contour",
+    # Privilege escalation / destructive / system administration
+    "sudo", "su", "pkexec", "doas", "rm", "rmdir", "mv", "dd", "mkfs",
+    "fdisk", "parted", "gparted", "gnome-disks", "disks", "timeshift",
+    "synaptic", "dconf-editor", "chmod", "chown", "systemctl", "service",
+    "kill", "pkill", "killall", "reboot", "shutdown", "poweroff", "gufw",
+    "firewall-config", "passwd", "visudo", "mount", "umount",
+    # Network / arbitrary opener / container / package managers
+    "curl", "wget", "nc", "netcat", "socat", "ssh", "scp", "sftp", "rsync",
+    "xdg-open", "gio", "dbus-send", "docker", "podman", "apt", "apt-get",
+    "dnf", "yum", "pacman", "pip", "pip3", "npm", "npx", "snap", "flatpak",
+    # CLI editors, multiplexers, debuggers, and shell utilities
+    "vi", "vim", "nvim", "nano", "emacs", "git", "tmux", "screen",
+    "strace", "gdb", "lsof", "crontab", "at", "chroot", "nmap", "tcpdump",
+    "iptables", "ufw", "ls", "cat", "cp", "find", "awk", "sed", "grep",
+    "tee", "make", "gcc", "clang", "tar", "unzip", "zip", "ssh-keygen",
+    "useradd", "usermod", "userdel", "groupadd", "chgrp", "insmod",
+    "modprobe", "rmmod", "sysctl", "ip", "tclsh", "wish",
+}
+
+_VERSIONED_INTERP_RE = re.compile(
+    r"^(?:python|ruby|perl|php|node|nodejs|bash|sh|zsh|dash|fish|csh|tcsh|ksh|lua|tclsh|wish|pwsh)\d*(?:\.\d+)*$",
+    re.IGNORECASE,
+)
+
+
+def _is_unsafe_launch_target(token: str, policy_engine=None) -> bool:
+    t = (token or "").strip().lower()
+    if not t:
+        return True
+    base = os.path.basename(t)
+    if base.endswith(".desktop"):
+        base = base[:-8]
+    if base in _UNSAFE_LAUNCH_NAMES or _VERSIONED_INTERP_RE.match(base) or base.endswith(_UNSAFE_OPEN_EXTS):
+        return True
+    destructive_apps = getattr(policy_engine, "_GUI_DESTRUCTIVE_APPS", ()) or ()
+    return any(d in t for d in destructive_apps)
+
+
+def _is_safe_launch_app(targs: dict, policy_engine) -> bool:
+    """Strictly verify launch_app requests before auto-approving in `allow_safe` mode."""
+    if policy_engine is None or not hasattr(policy_engine, "validate_gui_action"):
+        return False
+    raw_app = str(targs.get("app") or "").strip()
+    if not raw_app:
+        return False
+    # Never auto-launch explicit file paths or arbitrary extra CLI args
+    if "/" in raw_app or "\\" in raw_app:
+        return False
+    if targs.get("args"):
+        return False
+    if _is_unsafe_launch_target(raw_app, policy_engine):
+        return False
+
+    gui_pol = policy_engine.validate_gui_action("launch_app", targs)
+    if not gui_pol.get("allowed", False) or gui_pol.get("requires_approval", False):
+        return False
+
+    # Inspect resolved .desktop entry (when installed) so aliases like
+    # "org.gnome.DiskUtility" or custom .sh launchers are still gated.
+    try:
+        from tools.desktop_tools import LaunchAppTool
+        argv, matched = LaunchAppTool._resolve_launch_argv(raw_app)
+        if argv:
+            resolved_bin = os.path.basename(argv[0]).lower()
+            # Allow flatpak/snap wrappers only when resolved from a matched .desktop entry
+            if matched is not None:
+                if _is_unsafe_launch_target(matched.get("name", ""), policy_engine):
+                    return False
+                if _is_unsafe_launch_target(matched.get("id", ""), policy_engine):
+                    return False
+                if resolved_bin not in ("flatpak", "snap") and _is_unsafe_launch_target(argv[0], policy_engine):
+                    return False
+            elif _is_unsafe_launch_target(argv[0], policy_engine):
+                return False
+    except Exception:
+        return False
+
+    return True
+
+
+def is_step_auto_safe(tool_name: str, args: Optional[dict], policy_engine=None) -> bool:
+    """Return True if a single step is genuinely safe to auto-run in `allow_safe` mode.
+
+    Fail-closed: missing policy_engine, destructive, system_mutation, network_egress,
+    file writes/moves, ungrounded clicks, text entry, shells/interpreters/CLI/dangerous
+    apps, extra launch args, unsafe open targets, and denied paths all return False.
+    """
+    tname = (tool_name or "").strip()
+    if not tname or policy_engine is None:
+        return False
+    targs = args if isinstance(args, dict) else {}
+    tier = _base_registry.get_risk_tier(tname)
+
+    if tier == RISK_DESTRUCTIVE:
+        return False
+
+    # Reversible window-state actions (minimize/maximize/restore) are safe after PolicyEngine validation;
+    # closing windows (`action="close"`) and all other system_mutation tools remain gated.
+    if tname == "window_action":
+        act = str(targs.get("action") or "").strip().lower()
+        if act not in ("minimize", "maximize", "restore"):
+            return False
+        if not hasattr(policy_engine, "validate_gui_action"):
+            return False
+        gui_pol = policy_engine.validate_gui_action(tname, targs)
+        return bool(gui_pol.get("allowed", False) and not gui_pol.get("requires_approval", False))
+
+    if tier == RISK_SYSTEM_MUTATION:
+        return False
+
+    # Check path policy when applicable
+    from agent.executor import Executor
+    paths = Executor._extract_paths_from_args(tname, targs)
+    if paths:
+        pol = policy_engine.validate_action(tname, paths)
+        if not pol.get("allowed", False) or pol.get("requires_approval", False):
+            return False
+
+    # Extra guard for open_file: never auto-open URL schemes or executable/script/desktop files
+    # (including symlinks resolving to unsafe targets).
+    if tname == "open_file":
+        raw_path = str(targs.get("path") or "").strip()
+        if not raw_path or "://" in raw_path or _URL_SCHEME_RE.match(raw_path):
+            return False
+        expanded = os.path.expanduser(raw_path)
+        resolved = os.path.realpath(expanded)
+        if expanded.lower().endswith(_UNSAFE_OPEN_EXTS) or resolved.lower().endswith(_UNSAFE_OPEN_EXTS):
+            return False
+        return True
+
+    if tier == RISK_READ_ONLY:
+        return True
+
+    if tname == "launch_app":
+        return _is_safe_launch_app(targs, policy_engine)
+
+    if tname in _SAFE_DESKTOP_ACTION_TOOLS:
+        if not hasattr(policy_engine, "validate_gui_action"):
+            return False
+        gui_pol = policy_engine.validate_gui_action(tname, targs)
+        if not gui_pol.get("allowed", False) or gui_pol.get("requires_approval", False):
+            return False
+        return True
+
+    return False
+
+
+# Privilege-escalation & destructive patterns that must ALWAYS require approval.
+_ROOT_OR_DESTRUCTIVE_CMD_RE = re.compile(
+    r"(?:^|[;&|]\s*|\$\(\s*|`\s*)(?:sudo|su|pkexec|doas|run0|passwd|visudo|chown\s+root|chmod\s+[ugo+]*s)\b"
+    r"|\b(?:mkfs|wipefs|fdisk|parted|shred|shutdown|reboot|poweroff|halt|init\s+[06])\b"
+    r"|\bsystemctl\s+(?:poweroff|reboot|halt|kexec)\b"
+    r"|\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|-[a-zA-Z]*r\b[^;&|]*-[a-zA-Z]*f)\b[^;&|]*\s+(?:/\s*$|/\*|~/?\s*$|~/?\*|\$HOME\b)"
+    r"|\bdd\b[^;&|]*\bof=/dev/"
+    r"|\b/dev/(?:sd[a-z]|nvme\d|vd[a-z]|hd[a-z]|disk/)"
+    r"|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;:"
+    r"|\b(?:curl|wget)\b[^;&|]*\|\s*(?:sh|bash|zsh)\b"
+    r"|>\s*/(?:etc|boot|usr|sys|proc)/"
+    r"|~?/\.(?:ssh|gnupg|aws)(?:/|\b)"
+    r"|/etc/(?:shadow|sudoers)\b",
+    re.IGNORECASE,
+)
+
+
+def is_safe_non_root_command(command: str) -> bool:
+    """
+    Return True when a shell command is a non-root command without destructive
+    system-wipe, privilege-escalation, pipe-to-shell, or sensitive-credential access.
+    """
+    cmd = (command or "").strip()
+    if not cmd or len(cmd) > 1000:
+        return False
+    if "\x00" in cmd:
+        return False
+    return not bool(_ROOT_OR_DESTRUCTIVE_CMD_RE.search(cmd))
+
+
+async def _try_match_onscreen_followup(user_message: str, reg) -> Optional[Dict[str, Any]]:
+    """
+    Screen-aware follow-up resolver: if the user says e.g. 'open Guest Profile',
+    'click Continue', or 'select Work', check the active window's AT-SPI tree
+    quickly (<=0.6s timeout) and return a direct `click_ui_element` fast-path
+    action when a visible match exists on screen.
+    """
+    from agent.fast_path import extract_onscreen_click_target, pick_best_onscreen_match
+
+    target = extract_onscreen_click_target(user_message)
+    if not target:
+        return None
+    if reg.get("click_ui_element") is None:
+        return None
+
+    try:
+        from desktop.atspi_bridge import get_atspi_bridge
+        from tools.gui_tools import _active_window_hints, _window_origin_from_hints
+
+        hints = await asyncio.wait_for(
+            asyncio.to_thread(_active_window_hints, ""),
+            timeout=0.35,
+        )
+        win_origin = _window_origin_from_hints(hints)
+        bridge = get_atspi_bridge()
+        find_kw: Dict[str, Any] = {
+            "query": target,
+            "window_title": hints.get("title") or "",
+            "pid": hints.get("pid"),
+            "wm_class": hints.get("wm_class") or "",
+            "limit": 12,
+        }
+        if win_origin is not None:
+            find_kw["window_origin"] = win_origin
+        res = await asyncio.wait_for(bridge.find_ui_elements(**find_kw), timeout=0.6)
+    except Exception:
+        return None
+
+    if not isinstance(res, dict) or not res.get("ok"):
+        return None
+    elements = res.get("elements") or res.get("matches") or []
+    match = pick_best_onscreen_match(target, elements)
+    if not match:
+        return None
+
+    label = str(match.get("name") or match.get("text") or match.get("label") or target).strip()
+    win_title = str(hints.get("title") or "").strip()
+    args: Dict[str, Any] = {
+        "node_id": str(match["node_id"]),
+        "name": label,
+        "gui_mode": "drive",
+    }
+    if win_title:
+        args["window_title"] = win_title
+    role = str(match.get("role") or "").strip()
+    if role:
+        args["role"] = role
+
+    return {
+        "tool": "click_ui_element",
+        "args": args,
+        "goal": f"Click '{label}' on screen",
+        "description": f"Click on-screen control '{label}'" + (f" in {win_title}" if win_title else ""),
+        "spoken_ack": f"Opening {label}.",
+        "onscreen_followup": True,
+        "matched_node": match,
+    }
+
+
+def is_plan_auto_safe(plan: dict, policy_engine=None) -> bool:
+    """Return True if every step in a non-empty plan is safe to auto-run in `allow_safe` mode."""
+    if not isinstance(plan, dict):
+        return False
+    if plan.get("has_destructive_steps"):
+        return False
+    max_tier = plan.get("max_risk_tier")
+    # Allow safe window_action (minimize/maximize/restore) even though tool-level tier is system_mutation
+    if max_tier == RISK_DESTRUCTIVE:
+        return False
+    steps = plan.get("steps") or []
+    if not steps:
+        return False
+    if max_tier == RISK_SYSTEM_MUTATION and not all(
+        isinstance(s, dict)
+        and s.get("tool") == "window_action"
+        and str((s.get("args") or {}).get("action") or "").strip().lower() in ("minimize", "maximize", "restore")
+        for s in steps
+    ):
+        return False
+    for step in steps:
+        if not isinstance(step, dict):
+            return False
+        if step.get("is_destructive") and not (
+            step.get("tool") == "window_action"
+            and str((step.get("args") or {}).get("action") or "").strip().lower() in ("minimize", "maximize", "restore")
+        ):
+            return False
+        st_tier = step.get("risk_tier")
+        if st_tier == RISK_DESTRUCTIVE:
+            return False
+        if st_tier == RISK_SYSTEM_MUTATION and not (
+            step.get("tool") == "window_action"
+            and str((step.get("args") or {}).get("action") or "").strip().lower() in ("minimize", "maximize", "restore")
+        ):
+            return False
+        if not is_step_auto_safe(step.get("tool", ""), step.get("args") or {}, policy_engine):
+            return False
+    return True
 
 
 def _facade(name: str, default: Any) -> Any:
@@ -65,7 +386,10 @@ async def _capture_gui_desktop_state() -> dict:
                     "is_stub": res.data.get("is_stub", False),
                     "stub_reason": res.data.get("stub_reason"),
                     "guidance": res.data.get("guidance"),
-                    "vision_available": bool(getattr(_deps.llm_client, "vision_model", None)),
+                    "vision_available": bool(
+                        getattr(_deps.llm_client, "vision_model", None)
+                        or getattr(_deps.llm_client, "supports_vision", False)
+                    ),
                     "nodes": nodes[:40],
                 }
                 return state
@@ -360,6 +684,253 @@ async def _save_planned_task(
         f"Planned goal: {plan.get('goal', '')}. Summary: {plan.get('summary', '')}",
         task_id=task_id,
     )
+
+
+async def _try_execute_fast_path(
+    *,
+    task_id: str,
+    user_message: str,
+    conversation_id: str,
+    perm_mode: str,
+    req_mode: str,
+    origin_client: str,
+    chat_handle=None,
+    emit_ws: bool = True,
+) -> Optional[dict]:
+    """
+    Attempt deterministic sub-second execution for unambiguous single-step OS commands.
+    Strictly preserves PolicyEngine and `is_step_auto_safe()` approval gates.
+    Returns None if not matched (caller proceeds to normal LLM/GUI flow).
+    """
+    import time as _time
+    from agent.fast_path import match_fast_path
+    from tools.base import registry as _reg
+
+    _hub = _facade("hub", hub)
+    _deps = _facade("deps", deps)
+    _rc = _facade("run_controller", run_controller)
+    record_turn = _facade("_record_conversation_turn", _record_conversation_turn)
+    build_prompt = _facade("_build_permission_spoken_prompt", _build_permission_spoken_prompt)
+
+    # Preserve compatibility when tests monkeypatch planner methods on the instance
+    planner = getattr(_deps, "planner", None)
+    if planner is None:
+        return None
+    if req_mode == "gui" and "gui_step" in getattr(planner, "__dict__", {}):
+        return None
+    if req_mode in ("plan", "auto") and "create_plan" in getattr(planner, "__dict__", {}):
+        return None
+
+    t0 = _time.perf_counter()
+    fp = match_fast_path(user_message)
+    # Screen-aware follow-up check: if no built-in fast-path app/system command
+    # matched (e.g. "open Guest Profile" on Chrome's profile picker), check the
+    # active window's AT-SPI tree before falling back to the 10-15s LLM planner.
+    if not fp:
+        fp = await _try_match_onscreen_followup(user_message, _reg)
+    if not fp:
+        return None
+
+    tname = fp["tool"]
+    targs = fp["args"]
+    tool_obj = _reg.get(tname)
+    if tool_obj is None:
+        return None
+
+    # Validate path policy if applicable (fail-closed)
+    from agent.executor import Executor
+    paths = Executor._extract_paths_from_args(tname, targs)
+    if paths and _deps.policy_engine is not None:
+        pol = _deps.policy_engine.validate_action(tname, paths)
+        if not pol.get("allowed", False):
+            return None
+
+    plan = planner._validate_plan({
+        "goal": fp["goal"],
+        "summary": fp["description"],
+        "steps": [{
+            "step_index": 0,
+            "tool": tname,
+            "description": fp["description"],
+            "args": targs,
+        }],
+    })
+    plan["fast_path"] = True
+    if fp.get("onscreen_followup"):
+        plan["onscreen_followup"] = True
+    if req_mode == "gui":
+        plan["mode"] = "gui"
+
+    onscreen_safe = False
+    if fp.get("onscreen_followup") and _deps.policy_engine is not None and hasattr(_deps.policy_engine, "validate_gui_action"):
+        gpol = _deps.policy_engine.validate_gui_action(tname, targs, target_node=fp.get("matched_node"))
+        onscreen_safe = bool(gpol.get("allowed", False) and not gpol.get("requires_approval", False))
+
+    non_root_cmd_safe = (
+        tname == "terminal_session"
+        and _deps.policy_engine is not None
+        and is_safe_non_root_command(str(targs.get("command") or ""))
+    )
+
+    auto_ok = (
+        perm_mode == "allow_session"
+        or (perm_mode == "allow_non_root" and (onscreen_safe or non_root_cmd_safe or is_step_auto_safe(tname, targs, _deps.policy_engine)))
+        or (perm_mode == "allow_safe" and (onscreen_safe or is_step_auto_safe(tname, targs, _deps.policy_engine)))
+    )
+
+    if not auto_ok:
+        # Clean 1-step approval gate in <10ms (no LLM hallucination, no bypass)
+        await _save_planned_task(task_id, user_message, plan, conversation_id)
+        spoken_prompt = build_prompt(plan)
+        elapsed_ms = round((_time.perf_counter() - t0) * 1000.0, 1)
+        if emit_ws:
+            await _hub.broadcast({
+                "type": "plan",
+                "task_id": task_id,
+                "conversation_id": conversation_id,
+                "plan": plan,
+                "auto_approved": False,
+                "spoken_prompt": spoken_prompt,
+                "origin": origin_client,
+                "fast_path": True,
+                "elapsed_ms": elapsed_ms,
+            })
+            await _hub.emit_permission_required(task_id, conversation_id, plan, spoken_prompt)
+        return {
+            "task_id": task_id,
+            "conversation_id": conversation_id,
+            "mode": "gui" if req_mode == "gui" else "plan",
+            "status": "awaiting_approval",
+            "auto_approved": False,
+            "plan": plan,
+            "spoken_prompt": spoken_prompt,
+            "fast_path": True,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    # Execute immediately in-process (<50ms typical)
+    await record_turn(conversation_id, "user", user_message, task_id=task_id)
+    if chat_handle is not None:
+        with _rc.bind_run(chat_handle):
+            res = await asyncio.wait_for(tool_obj.execute(targs), timeout=15.0)
+    else:
+        res = await asyncio.wait_for(tool_obj.execute(targs), timeout=15.0)
+
+    elapsed_ms = round((_time.perf_counter() - t0) * 1000.0, 1)
+
+    if res.success:
+        if tname == "system_metrics" and isinstance(res.data, dict):
+            cpu = res.data.get("cpu_percent")
+            if cpu is None:
+                cpu = (res.data.get("cpu") or {}).get("percent")
+            ram = res.data.get("memory_percent")
+            if ram is None:
+                ram = (res.data.get("memory") or {}).get("percent")
+            disk = res.data.get("disk_percent")
+            if disk is None:
+                disk = (res.data.get("disk") or {}).get("percent")
+            if disk is None and isinstance(res.data.get("disks"), list) and res.data["disks"]:
+                root_disk = next(
+                    (d for d in res.data["disks"] if isinstance(d, dict) and d.get("mountpoint") == "/"),
+                    res.data["disks"][0],
+                )
+                if isinstance(root_disk, dict):
+                    disk = root_disk.get("percent")
+            parts = []
+            if cpu is not None:
+                parts.append(f"CPU {cpu}%")
+            if ram is not None:
+                parts.append(f"RAM {ram}%")
+            if disk is not None:
+                parts.append(f"disk {disk}%")
+            reply = ("System status: " + ", ".join(parts) + ".") if parts else (res.message or "Metrics ready.")
+            spoken = reply
+        elif tname == "clipboard_read" and isinstance(res.data, dict):
+            clip = str(res.data.get("content") or "").strip()
+            reply = f"Clipboard: {clip}" if clip else "Clipboard is empty."
+            spoken = normalize_for_speech(reply, max_chars=180)
+        elif tname == "list_windows" and isinstance(res.data, dict):
+            wins = res.data.get("windows") or []
+            titles = [str(w.get("title") or w.get("wm_class") or "").strip() for w in wins if isinstance(w, dict)]
+            titles = [t for t in titles if t][:6]
+            reply = f"{len(wins)} open window(s)" + (": " + ", ".join(titles) if titles else ".")
+            spoken = normalize_for_speech(reply, max_chars=180)
+        elif tname == "list_installed_apps" and isinstance(res.data, dict):
+            total = res.data.get("total", len(res.data.get("apps") or []))
+            reply = f"Found {total} installed applications."
+            spoken = reply
+        else:
+            ack = (fp.get("spoken_ack") or "").strip()
+            reply = ack if ack else (res.message or f"Done: {fp['goal']}.")
+            spoken = ack if ack else normalize_for_speech(reply, max_chars=180)
+    else:
+        reply = f"Could not complete '{fp['goal']}': {res.message}"
+        spoken = normalize_for_speech(res.message or f"Could not {fp['goal'].lower()}.", max_chars=180)
+
+    step_result = {
+        "step_index": 0,
+        "tool": tname,
+        "args": targs,
+        "status": "completed" if res.success else "failed",
+        "message": res.message,
+        "data": res.data,
+    }
+    report = {
+        "task_id": task_id,
+        "status": "completed" if res.success else "failed",
+        "duration_seconds": round(elapsed_ms / 1000.0, 3),
+        "total_steps": 1,
+        "completed_steps": 1 if res.success else 0,
+        "failed_steps": 0 if res.success else 1,
+        "steps": [step_result],
+        "synthesis": {"summary": reply, "total_results": 0},
+        "spoken_summary": spoken,
+        "fast_path": True,
+        "elapsed_ms": elapsed_ms,
+    }
+    await _upsert_gui_task(
+        task_id,
+        user_message,
+        plan["goal"],
+        "completed" if res.success else "failed",
+        conversation_id,
+        plan=plan,
+        result_obj=report,
+    )
+    await record_turn(conversation_id, "assistant", reply, task_id=task_id)
+
+    if emit_ws:
+        await _hub.broadcast({
+            "type": "step_complete",
+            "task_id": task_id,
+            "step_index": 0,
+            "result": step_result,
+        })
+        await _hub.broadcast({
+            "type": "chat_complete",
+            "task_id": task_id,
+            "conversation_id": conversation_id,
+            "status": "completed" if res.success else "failed",
+            "reply": reply,
+            "spoken_summary": spoken,
+            "origin": origin_client,
+            "fast_path": True,
+            "elapsed_ms": elapsed_ms,
+            "tool": tname,
+        })
+
+    return {
+        "task_id": task_id,
+        "conversation_id": conversation_id,
+        "mode": "gui" if req_mode == "gui" else "chat",
+        "status": "completed" if res.success else "failed",
+        "reply": reply,
+        "spoken_summary": spoken,
+        "report": report,
+        "fast_path": True,
+        "elapsed_ms": elapsed_ms,
+        "tool": tname,
+    }
 
 
 async def _notify_run_cancelled(task_id: str, handle) -> None:

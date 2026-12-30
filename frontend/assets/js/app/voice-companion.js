@@ -15,6 +15,41 @@ function getAdaptiveJarvisGreeting() {
 
 const _mainNeuralPlayer = window.AegisVoice ? new window.AegisVoice.NeuralVoicePlayer() : null;
 let _companionCfg = { voice_profile: "jarvis", speech_speed: 0.98, dsp_preset: "jarvis_studio" };
+window._mainTtsStreaming = false;
+
+function streamJarvisPush(delta) {
+    if (!_mainNeuralPlayer || !delta) return;
+    if (!window._mainTtsStreaming) {
+        const label = document.getElementById("jarvisVoiceLabel");
+        _mainNeuralPlayer.onStateChange = (speaking) => {
+            if (!speaking) {
+                setAiState("idle");
+                if (label && jarvisVoiceEnabled) label.textContent = "Voice On";
+                else if (label) label.textContent = "Voice";
+            } else {
+                setAiState("speaking");
+                if (label) label.textContent = "Speaking…";
+            }
+        };
+        window._mainTtsStreaming = _mainNeuralPlayer.startStream({
+            apiBase: API_BASE,
+            profile: _companionCfg.voice_profile || "jarvis",
+            speed: _companionCfg.speech_speed || 0.98,
+            dsp_preset: _companionCfg.dsp_preset || "jarvis_studio",
+        });
+    }
+    if (window._mainTtsStreaming) {
+        _mainNeuralPlayer.pushStreamText(delta);
+    }
+}
+
+function streamJarvisEnd(fallbackText = "") {
+    if (!_mainNeuralPlayer) return;
+    if (window._mainTtsStreaming) {
+        window._mainTtsStreaming = false;
+        _mainNeuralPlayer.endStream(fallbackText);
+    }
+}
 
 function speakJarvis(text) {
     if (_mainNeuralPlayer) {
@@ -264,18 +299,24 @@ let _neuralPollTimer = null;
 async function loadCompanionVoiceSettings() {
     try {
         const res = await fetch(`${API_BASE}/api/voice/companion/status`);
-        if (!res.ok) return;
+        if (!res.ok) {
+            const badge = document.getElementById("neuralPackBadge");
+            if (badge) badge.textContent = res.status === 401 ? "Auth Required (401)" : `Unavailable (${res.status})`;
+            return;
+        }
         const data = await res.json();
         const cfg = data.config || {};
         _companionCfg = { ..._companionCfg, ...cfg };
 
         const profEl = document.getElementById("cmpVoiceProfile");
         const actEl = document.getElementById("cmpActivationMode");
+        const whisperEl = document.getElementById("cmpWhisperModel");
         const dspEl = document.getElementById("cmpDspPreset");
         const spdEl = document.getElementById("cmpSpeechSpeed");
         const spdVal = document.getElementById("cmpSpeedVal");
         if (profEl && cfg.voice_profile) profEl.value = cfg.voice_profile;
         if (actEl && cfg.activation_mode) actEl.value = cfg.activation_mode;
+        if (whisperEl && cfg.whisper_model) whisperEl.value = cfg.whisper_model;
         if (dspEl && cfg.dsp_preset) dspEl.value = cfg.dsp_preset;
         if (spdEl && cfg.speech_speed) {
             spdEl.value = cfg.speech_speed;
@@ -422,6 +463,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const payload = {
                 voice_profile: document.getElementById("cmpVoiceProfile")?.value || "jarvis",
                 activation_mode: document.getElementById("cmpActivationMode")?.value || "wake_word",
+                whisper_model: document.getElementById("cmpWhisperModel")?.value || "small",
                 dsp_preset: document.getElementById("cmpDspPreset")?.value || "jarvis_studio",
                 speech_speed: parseFloat(document.getElementById("cmpSpeechSpeed")?.value || "0.98"),
             };

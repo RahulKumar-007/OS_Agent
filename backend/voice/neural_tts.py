@@ -6,6 +6,7 @@ crisp British & studio assistant voices such as bm_george / bm_lewis).
 Fallbacks: Piper TTS -> espeak-ng/pyttsx3 WAV rendering (flagged as fallback).
 Includes spoken-text normalization, sentence chunking, and NumPy Studio Vocal DSP.
 """
+from collections import OrderedDict
 import asyncio
 import hashlib
 import io
@@ -93,6 +94,9 @@ VOICE_PROFILES: Dict[str, Dict[str, Any]] = {
 
 _kokoro_lock = threading.Lock()
 _kokoro_instance = None
+_tts_cache_lock = threading.Lock()
+_tts_wav_cache: "OrderedDict[tuple, Tuple[bytes, Dict[str, Any]]]" = OrderedDict()
+_TTS_CACHE_MAX_ITEMS = 128
 _download_lock = asyncio.Lock()
 _download_state: Dict[str, Any] = {
     "status": "idle",  # idle | downloading | ready | error
@@ -151,7 +155,16 @@ def _get_kokoro():
         if _kokoro_instance is not None:
             return _kokoro_instance
         from kokoro_onnx import Kokoro
-        _kokoro_instance = Kokoro(model_path, VOICES_FILE)
+        try:
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
+            so.inter_op_num_threads = 1
+            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
+            _kokoro_instance = Kokoro.from_session(sess, VOICES_FILE)
+        except Exception:
+            _kokoro_instance = Kokoro(model_path, VOICES_FILE)
         return _kokoro_instance
 
 
@@ -159,6 +172,8 @@ def reset_kokoro_cache() -> None:
     global _kokoro_instance
     with _kokoro_lock:
         _kokoro_instance = None
+    with _tts_cache_lock:
+        _tts_wav_cache.clear()
 
 
 # ── Text Normalization for Natural Spoken Cadence ─────────────────────────────
@@ -359,6 +374,14 @@ def synthesize_wav_sync(
     speed = max(0.7, min(1.4, speed))
     dsp_preset = dsp_preset_override or profile["dsp_preset"]
 
+    cache_key = (spoken_text, profile["id"], round(speed, 2), dsp_preset)
+    with _tts_cache_lock:
+        cached = _tts_wav_cache.get(cache_key)
+        if cached is not None:
+            _tts_wav_cache.move_to_end(cache_key)
+            wav_bytes, meta = cached
+            return wav_bytes, {**meta, "cache": "hit"}
+
     kokoro = _get_kokoro()
     if kokoro is not None:
         samples, sr = kokoro.create(
@@ -368,13 +391,20 @@ def synthesize_wav_sync(
             lang=profile["lang"],
         )
         mastered = apply_studio_dsp(samples, sr, preset=dsp_preset)
-        return _float32_to_wav_bytes(mastered, sr), {
+        wav_bytes = _float32_to_wav_bytes(mastered, sr)
+        meta = {
             "engine": f"kokoro-onnx/{profile['kokoro_voice']}",
             "engine_tier": "neural",
             "profile": profile["id"],
             "sample_rate": sr,
             "duration_seconds": round(len(mastered) / float(sr), 2),
+            "cache": "miss",
         }
+        with _tts_cache_lock:
+            _tts_wav_cache[cache_key] = (wav_bytes, {k: v for k, v in meta.items() if k != "cache"})
+            while len(_tts_wav_cache) > _TTS_CACHE_MAX_ITEMS:
+                _tts_wav_cache.popitem(last=False)
+        return wav_bytes, meta
 
     # Optional Piper CLI fallback if user placed a .onnx model in data/voice_models/piper
     piper_bin = shutil.which("piper")
@@ -412,6 +442,33 @@ def synthesize_wav_sync(
         "profile": profile["id"],
         "hint": "Download Kokoro Neural Voice Pack in Settings for studio-grade JARVIS voice.",
     }
+
+
+_COMMON_ACK_PHRASES = (
+    "Opening Google Chrome.",
+    "Opening Firefox.",
+    "Volume up.",
+    "Volume down.",
+    "Muted.",
+    "Unmuted.",
+    "Paused.",
+    "Next track.",
+)
+
+
+def prewarm_common_phrases(profile_id: str = "jarvis") -> int:
+    """Pre-synthesize common fast-path voice acks into the LRU WAV cache."""
+    if _get_kokoro() is None:
+        return 0
+    warmed = 0
+    for phrase in _COMMON_ACK_PHRASES:
+        try:
+            _, meta = synthesize_wav_sync(phrase, profile_id=profile_id)
+            if meta.get("engine_tier") == "neural":
+                warmed += 1
+        except Exception:
+            break
+    return warmed
 
 
 async def download_kokoro_pack() -> Dict[str, Any]:

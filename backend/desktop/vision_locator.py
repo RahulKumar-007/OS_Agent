@@ -509,7 +509,7 @@ class VisionLocator:
             "bounds": clamped["bounds"],
             "grid_used": bool(draw_grid),
             "vision_used": True,
-            "model": vision_model or getattr(llm_client, "model", None),
+            "model": llm_res.get("model") or vision_model or getattr(llm_client, "_last_used_model", None) or getattr(llm_client, "model", None),
             "window": {
                 "title": win_meta.get("title", ""),
                 "wm_class": win_meta.get("wm_class", ""),

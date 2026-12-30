@@ -36,6 +36,8 @@ RULES:
 8. **For targeted edits to existing files**: prefer `patch_file` (exact search/replace) over overwriting whole files.
 9. **For personal facts, preferences, or notes**: use `memory_set`/`memory_get` or `kb_create_note`/`kb_search_notes`.
 10. **NEVER invent placeholders like `{{recent_folders}}` or `{{bookmarks}}`.** Only `{{{{step_N}}}}` references to earlier steps are supported.
+11. **To open/launch ANY desktop application (Google Chrome, Firefox, VS Code, Calculator, Files, Settings, Spotify, etc.)**: call `launch_app` directly with the app name (e.g. `{{"app": "google-chrome"}}`). NEVER use `search_files` to hunt for `.desktop` files or binaries in `/usr`, `/opt`, `~/.local`, or `~/.config`.
+12. **Standalone requests**: if the user's new message is a clear self-contained command (e.g. "open Google Chrome"), fulfill ONLY that request. Do NOT merge unrelated prior or rejected conversation turns into the goal.
 
 Respond ONLY with valid JSON in this exact format:
 {{
@@ -62,8 +64,8 @@ If the request cannot be accomplished with available tools, explain why in `summ
 """
 
 CHAT_SYSTEM_PROMPT = (
-    "You are NetRunner, a fast, helpful local-first Linux OS assistant. "
-    "Answer the user's question concisely and accurately. "
+    "You are NetRunner, a fast, helpful local-first Linux OS voice assistant. "
+    "Keep answers crisp and concise (1-3 short sentences, plain prose) unless the user explicitly asks for detail. "
     "If the user is asking you to perform an action on their computer (files, shell, apps, web), "
     "clearly suggest what you can do or ask for missing specifics."
 )
@@ -202,7 +204,7 @@ class Planner:
 
         if on_token is not None:
             chunks = []
-            async for ev in self.llm.stream_chat(messages, model_override=fast_model):
+            async for ev in self.llm.stream_chat(messages, max_tokens=512, model_override=fast_model):
                 if ev["type"] == "token":
                     chunks.append(ev["content"])
                     await on_token(ev["content"])
@@ -210,7 +212,7 @@ class Planner:
                     return {"success": False, "error": ev["error"], "reply": ""}
             return {"success": True, "reply": "".join(chunks).strip(), "usage": {}}
 
-        res = await self.llm.chat(messages, model_override=fast_model)
+        res = await self.llm.chat(messages, max_tokens=512, model_override=fast_model)
         if res.get("error"):
             return {"success": False, "error": res["error"], "reply": ""}
         return {"success": True, "reply": res.get("content", "").strip(), "usage": res.get("usage", {})}
@@ -251,7 +253,7 @@ class Planner:
             if attempt == 0 and on_token is not None:
                 chunks = []
                 stream_err = None
-                async for ev in self.llm.stream_chat(messages, temperature=0.1):
+                async for ev in self.llm.stream_chat(messages, temperature=0.1, max_tokens=1536):
                     if ev["type"] == "token":
                         chunks.append(ev["content"])
                         await on_token(ev["content"])

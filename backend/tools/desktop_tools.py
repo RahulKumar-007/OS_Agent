@@ -124,6 +124,14 @@ class ClipboardReadTool(Tool):
                     r = subprocess.run([tool] + flag, capture_output=True, timeout=3)
                     if r.returncode == 0:
                         return r.stdout.decode(errors="replace")
+                    err_low = (r.stderr or b"").decode(errors="replace").lower()
+                    if any(tok in err_low for tok in (
+                        "target string not available",
+                        "no selection",
+                        "nothing is copied",
+                        "clipboard is empty",
+                    )):
+                        return ""
                 except Exception:
                     pass
         return None
@@ -925,6 +933,13 @@ DEFAULT_DESKTOP_ENTRY_DIRS: Tuple[str, ...] = (
 )
 
 _FIELD_CODE_RE = re.compile(r"(?<!%)%[fFuUdDnNickvm]")
+_DESKTOP_CACHE: Dict[str, object] = {"ts": 0.0, "apps": None}
+_DESKTOP_CACHE_TTL_S = 60.0
+
+
+def invalidate_desktop_entries_cache() -> None:
+    _DESKTOP_CACHE["ts"] = 0.0
+    _DESKTOP_CACHE["apps"] = None
 
 
 def _clean_exec_command(raw_exec: str) -> str:
@@ -937,12 +952,24 @@ def _clean_exec_command(raw_exec: str) -> str:
 def scan_desktop_entries(
     dirs: Optional[Sequence[str]] = None,
     query: str = "",
+    use_cache: bool = True,
 ) -> List[Dict]:
     """Scan XDG, Flatpak, and Snap .desktop files into structured app descriptors."""
+    needle = (query or "").strip().lower()
+    if dirs is None and use_cache:
+        now = time.monotonic()
+        cached_apps = _DESKTOP_CACHE.get("apps")
+        if cached_apps is not None and (now - float(_DESKTOP_CACHE.get("ts") or 0.0)) < _DESKTOP_CACHE_TTL_S:
+            if not needle:
+                return list(cached_apps)  # type: ignore[arg-type]
+            return [
+                a for a in cached_apps  # type: ignore[union-attr]
+                if needle in f"{a['id']} {a['name']} {a['command']} {a['comment']} {' '.join(a['categories'])}".lower()
+            ]
+
     search_dirs = list(dirs) if dirs is not None else list(DEFAULT_DESKTOP_ENTRY_DIRS)
     seen_ids = set()
     apps: List[Dict] = []
-    needle = (query or "").strip().lower()
 
     for directory in search_dirs:
         if not directory or not os.path.isdir(directory):
@@ -1019,6 +1046,9 @@ def scan_desktop_entries(
             })
 
     apps.sort(key=lambda a: (a["name"].lower(), a["id"].lower()))
+    if dirs is None and not needle and use_cache:
+        _DESKTOP_CACHE["apps"] = list(apps)
+        _DESKTOP_CACHE["ts"] = time.monotonic()
     return apps
 
 
@@ -1049,9 +1079,9 @@ class ListInstalledAppsTool(Tool):
 class LaunchAppTool(Tool):
     name = "launch_app"
     domain = "desktop"
-    description = "Launch an installed Linux desktop application by name, desktop ID, or command."
+    description = "Launch an installed Linux desktop application by name, desktop ID, or command (e.g. Google Chrome, Firefox, VS Code, Calculator, Files, Settings, Spotify, Terminal)."
     parameters_schema = {
-        "app": "Application name, .desktop ID, or executable (e.g. 'firefox', 'Files', 'Calculator').",
+        "app": "Application name, .desktop ID, or executable (e.g. 'google-chrome', 'firefox', 'code', 'Files', 'Calculator').",
         "args": "(optional) Additional argument(s) or file/URL to pass to the application.",
         "enable_accessibility": "(optional boolean) Pass renderer accessibility flags (e.g. --force-renderer-accessibility) when supported.",
     }

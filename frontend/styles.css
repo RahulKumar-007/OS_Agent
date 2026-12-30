@@ -284,6 +284,7 @@ html.aegis-native-app .native-only { display: inline-flex; }
 .connection-status, .llm-status { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-secondary); }
 .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .status-dot.connected { background: var(--success); box-shadow: 0 0 8px var(--success); }
+.status-dot.warning { background: var(--warning, #f59e0b); box-shadow: 0 0 8px var(--warning, #f59e0b); }
 .status-dot.disconnected { background: var(--danger); }
 .sidebar-stats { display: flex; gap: 6px; font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); padding-left: 15px; font-variant-numeric: tabular-nums; }
 

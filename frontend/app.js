@@ -6,7 +6,7 @@
 let ws = null;
 let currentTaskId = null;
 let currentPlan = null;
-let permissionMode = "ask_each";
+let permissionMode = "allow_safe";
 let mediaRecorder = null;
 let audioChunks = [];
 const prefersReducedMotion = window.matchMedia(
@@ -628,21 +628,30 @@ async function viewTask(taskId) {
 async function loadSettings() {
   try {
     const res = await fetch(`${API_BASE}/api/settings/llm`);
-    if (!res.ok) return;
-    const config = await res.json();
+    if (res.ok) {
+      const config = await res.json();
 
-    document.getElementById("llmProvider").value =
-      config.provider || "lmstudio";
-    document.getElementById("llmBaseUrl").value = config.base_url || "";
-    document.getElementById("llmModel").value = config.model || "";
-    const fastEl = document.getElementById("llmFastModel");
-    if (fastEl) fastEl.value = config.fast_model || "";
-    const visEl = document.getElementById("llmVisionModel");
-    if (visEl) visEl.value = config.vision_model || "";
-    document.getElementById("llmTemp").value = config.temperature || 0.3;
-    document.getElementById("tempValue").textContent =
-      config.temperature || 0.3;
-    document.getElementById("llmMaxTokens").value = config.max_tokens || 4096;
+      document.getElementById("llmProvider").value =
+        config.provider || "lmstudio";
+      document.getElementById("llmBaseUrl").value = config.base_url || "";
+      const modelEl = document.getElementById("llmModel");
+      if (modelEl) {
+        modelEl.value = config.auto_detect ? "" : (config.model || "");
+        modelEl.placeholder = config.provider === "lmstudio"
+          ? "Auto-detect loaded model from LM Studio"
+          : "Auto-detect active model";
+      }
+      const fastEl = document.getElementById("llmFastModel");
+      if (fastEl) fastEl.value = config.fast_model || "";
+      const visEl = document.getElementById("llmVisionModel");
+      if (visEl) visEl.value = config.vision_model || "";
+      document.getElementById("llmTemp").value = config.temperature ?? 0.3;
+      document.getElementById("tempValue").textContent =
+        config.temperature ?? 0.3;
+      document.getElementById("llmMaxTokens").value = config.max_tokens || 4096;
+    } else if (res.status === 401) {
+      showToast("Backend API token mismatch (401 Unauthorized)", "error");
+    }
   } catch (err) {
     // Backend not available
   }
@@ -667,7 +676,10 @@ async function loadToolsToggleList() {
   if (!container) return;
   try {
     const res = await fetch(`${API_BASE}/api/tools?include_disabled=true`);
-    if (!res.ok) return;
+    if (!res.ok) {
+      container.innerHTML = `<p class="muted">${res.status === 401 ? "Unauthorized (401) — backend API token mismatch." : `Unable to load tools (HTTP ${res.status}).`}</p>`;
+      return;
+    }
     const data = await res.json();
     const tools = data.tools || [];
     if (!tools.length) {
@@ -683,7 +695,9 @@ async function loadToolsToggleList() {
     container.querySelectorAll("input[data-tool-name]").forEach((cb) => {
       cb.addEventListener("change", () => toggleToolEnabled(cb.dataset.toolName, cb.checked));
     });
-  } catch {}
+  } catch {
+    container.innerHTML = `<p class="muted">Backend offline — cannot load tools.</p>`;
+  }
 }
 
 async function toggleToolEnabled(name, enabled) {
@@ -714,7 +728,7 @@ document
     const config = {
       provider: document.getElementById("llmProvider").value,
       base_url: document.getElementById("llmBaseUrl").value,
-      model: document.getElementById("llmModel").value,
+      model: document.getElementById("llmModel").value.trim(),
       fast_model: document.getElementById("llmFastModel")?.value.trim() || "",
       vision_model: document.getElementById("llmVisionModel")?.value.trim() || "",
       temperature: parseFloat(document.getElementById("llmTemp").value),
@@ -738,6 +752,8 @@ document
       if (res.ok && dres.ok) {
         showToast("Settings saved!");
         checkLlmHealth();
+      } else if (res.status === 401 || dres.status === 401) {
+        showToast("Backend API token mismatch (401 Unauthorized)", "error");
       } else {
         showToast("Failed to save some settings", "error");
       }
@@ -765,30 +781,74 @@ async function checkLlmHealth() {
   const statusEl = document.getElementById("llmStatus");
   const connEl = document.getElementById("connectionStatus");
   const trayLlm = document.getElementById("vtLlmStatus");
+  const modelEl = document.getElementById("llmModel");
+  const modelsList = document.getElementById("modelsList");
+  const clearModelsList = (msg) => {
+    if (modelsList) modelsList.innerHTML = `<p class="muted">${escapeHtml(msg)}</p>`;
+  };
 
   try {
     const res = await fetch(`${API_BASE}/api/settings/llm/health`);
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
+
+    if (res.status === 401) {
+      const msg = "Auth Error (401) — API token mismatch";
+      statusEl.innerHTML = `<div class="status-dot disconnected"></div><span>${escapeHtml(msg)}</span>`;
+      connEl.innerHTML = `<div class="status-dot disconnected"></div><span>Backend Auth Error</span>`;
+      if (trayLlm) trayLlm.textContent = "Auth Error";
+      if (trayLlm) trayLlm.style.color = "var(--danger)";
+      document.querySelector(".vt-llm-dot")?.classList.remove("online");
+      document.querySelector(".vt-llm-dot")?.classList.add("offline");
+      clearModelsList("Authentication required to list models.");
+      return;
+    }
+
+    if (!res.ok) {
+      const errMsg = data.detail || data.error || `HTTP ${res.status}`;
+      statusEl.innerHTML = `<div class="status-dot disconnected"></div><span>${escapeHtml(errMsg)}</span>`;
+      connEl.innerHTML = `<div class="status-dot disconnected"></div><span>Backend Error</span>`;
+      if (trayLlm) trayLlm.textContent = "Error";
+      if (trayLlm) trayLlm.style.color = "var(--danger)";
+      clearModelsList("Unable to list models while backend returns an error.");
+      return;
+    }
 
     if (data.status === "connected") {
-      statusEl.innerHTML = `<div class="status-dot connected"></div><span>Connected</span>`;
-      connEl.innerHTML = `<div class="status-dot connected"></div><span>LLM Connected</span>`;
-      if (trayLlm) trayLlm.textContent = "Online";
-      if (trayLlm) trayLlm.style.color = "var(--success)";
-      document.querySelector(".vt-llm-dot")?.classList.add("online");
-      document.querySelector(".vt-llm-dot")?.classList.remove("offline");
+      const hasWarning = Boolean(data.warning);
+      const label = hasWarning
+        ? data.auto_detect
+          ? "Connected (no model loaded)"
+          : `Connected · ${data.warning}`
+        : data.auto_detect && data.model
+          ? `Connected · ${data.model}`
+          : "Connected";
+      const dotClass = hasWarning ? "warning" : "connected";
+      statusEl.innerHTML = `<div class="status-dot ${dotClass}"></div><span>${escapeHtml(label)}</span>`;
+      connEl.innerHTML = `<div class="status-dot ${dotClass}"></div><span>${escapeHtml(hasWarning ? (data.auto_detect ? "No Model Loaded" : "Model Not Loaded") : "LLM Connected")}</span>`;
+      if (trayLlm) trayLlm.textContent = hasWarning ? "No Model" : "Online";
+      if (trayLlm) trayLlm.style.color = hasWarning ? "var(--warning, #f59e0b)" : "var(--success)";
+      document.querySelector(".vt-llm-dot")?.classList.toggle("online", !hasWarning);
+      document.querySelector(".vt-llm-dot")?.classList.toggle("offline", hasWarning);
+      if (modelEl && data.auto_detect) {
+        modelEl.placeholder = data.model
+          ? `Auto (${data.model})`
+          : data.provider === "lmstudio"
+            ? "Auto-detect loaded model from LM Studio"
+            : "Auto-detect active model";
+      }
 
-      // Show available models
-      const modelsList = document.getElementById("modelsList");
-      if (data.available_models?.length > 0) {
-        modelsList.innerHTML = data.available_models
-          .map(
-            (m) =>
-              `<span class="model-chip ${m === data.model ? "selected" : ""}" data-model="${escapeAttr(m)}">${escapeHtml(m)}</span>`,
-          )
-          .join("");
+      // Show available models (+ Auto chip)
+      if (modelsList) {
+        const loadedSet = new Set(data.loaded_models || []);
+        const autoChip = `<span class="model-chip ${data.auto_detect ? "selected" : ""}" data-model="">Auto (loaded model)</span>`;
+        const chips = (data.available_models || []).map((m) => {
+          const isSelected = !data.auto_detect && m === data.model;
+          const badge = loadedSet.has(m) ? " ●" : "";
+          return `<span class="model-chip ${isSelected ? "selected" : ""}" data-model="${escapeAttr(m)}" title="${loadedSet.has(m) ? "Currently loaded" : "Not loaded"}">${escapeHtml(m + badge)}</span>`;
+        });
+        modelsList.innerHTML = autoChip + chips.join("");
         modelsList.querySelectorAll(".model-chip").forEach((chip) => {
-          chip.addEventListener("click", () => selectModel(chip.dataset.model));
+          chip.addEventListener("click", () => selectModel(chip.dataset.model, chip));
         });
       }
     } else {
@@ -796,21 +856,27 @@ async function checkLlmHealth() {
       connEl.innerHTML = `<div class="status-dot disconnected"></div><span>LLM Disconnected</span>`;
       if (trayLlm) trayLlm.textContent = "Disconnected";
       if (trayLlm) trayLlm.style.color = "var(--danger)";
+      document.querySelector(".vt-llm-dot")?.classList.remove("online");
+      document.querySelector(".vt-llm-dot")?.classList.add("offline");
+      clearModelsList("Connect to your LLM server to see available models.");
     }
   } catch (err) {
     statusEl.innerHTML = `<div class="status-dot disconnected"></div><span>Backend offline</span>`;
     connEl.innerHTML = `<div class="status-dot disconnected"></div><span>Backend Offline</span>`;
     if (trayLlm) trayLlm.textContent = "Offline";
     if (trayLlm) trayLlm.style.color = "var(--danger)";
+    document.querySelector(".vt-llm-dot")?.classList.remove("online");
+    document.querySelector(".vt-llm-dot")?.classList.add("offline");
+    clearModelsList("Backend offline — cannot list models.");
   }
 }
 
-async function selectModel(model) {
+async function selectModel(model, chipEl) {
   document.getElementById("llmModel").value = model;
   document
     .querySelectorAll(".model-chip")
     .forEach((c) => c.classList.remove("selected"));
-  event.target.classList.add("selected");
+  if (chipEl) chipEl.classList.add("selected");
 }
 
 async function loadMemories() {
@@ -950,13 +1016,13 @@ document.getElementById("llmProvider").addEventListener("change", (e) => {
   const urlInput = document.getElementById("llmBaseUrl");
   switch (e.target.value) {
     case "lmstudio":
-      urlInput.value = "http://localhost:1234/v1";
+      urlInput.value = "http://127.0.0.1:1234/v1";
       break;
     case "ollama":
-      urlInput.value = "http://localhost:11434/v1";
+      urlInput.value = "http://127.0.0.1:11434/v1";
       break;
     case "openai_compatible":
-      urlInput.value = "http://localhost:8080/v1";
+      urlInput.value = "http://127.0.0.1:8080/v1";
       break;
   }
 });

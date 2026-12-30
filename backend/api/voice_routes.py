@@ -3,6 +3,7 @@ Voice & Audio Intelligence routes (STT, TTS, upload transcription,
 Companion Neural Voice TTS, Custom Wake-Word Enrollment, and Audio Streaming).
 """
 import asyncio
+from collections import deque
 import json
 import os
 import shutil
@@ -22,15 +23,22 @@ from tools.base import registry
 from voice.neural_tts import (
     download_kokoro_pack,
     get_neural_tts_status,
+    prewarm_common_phrases,
     split_sentences,
     synthesize_wav_sync,
 )
 from voice.wake_word import (
+    DEFAULT_WHISPER_MODEL,
     SAMPLE_RATE,
     decode_wav_to_float32,
     transcribe_pcm_sync,
     wake_word_manager,
     warmup_whisper_sync,
+)
+
+DEFAULT_COMMAND_PROMPT = (
+    "Google Chrome, Firefox, VS Code, Terminal, Calculator, Files, Settings, YouTube, "
+    "open, close, launch, search, summarize, report, approve, confirm, cancel, stop, undo."
 )
 
 router = APIRouter()
@@ -273,10 +281,11 @@ DEFAULT_COMPANION_CONFIG = {
     "voice_profile": "jarvis",
     "speech_speed": 0.98,
     "dsp_preset": "jarvis_studio",
-    "whisper_model": "tiny.en",
+    "whisper_model": DEFAULT_WHISPER_MODEL,
     "voice_muted": False,
     "dnd": False,
-    "auto_open_on_approval": True,
+    "auto_open_on_approval": False,
+    "show_text_alerts": False,
     "auto_speak_completion": True,
     "follow_up_window_sec": 12,
     "approval_window_sec": 15,
@@ -302,6 +311,7 @@ class CompanionConfigUpdate(BaseModel):
     voice_muted: Optional[bool] = None
     dnd: Optional[bool] = None
     auto_open_on_approval: Optional[bool] = None
+    show_text_alerts: Optional[bool] = None
     auto_speak_completion: Optional[bool] = None
     follow_up_window_sec: Optional[int] = None
     approval_window_sec: Optional[int] = None
@@ -342,8 +352,11 @@ async def update_companion_config(update: CompanionConfigUpdate):
 
 
 @router.post("/api/voice/warmup")
-async def warmup_companion_voice(model: str = "tiny.en"):
+async def warmup_companion_voice(model: str = DEFAULT_WHISPER_MODEL):
     res = await asyncio.to_thread(warmup_whisper_sync, model)
+    cfg = _load_companion_config()
+    profile = cfg.get("voice_profile") or "jarvis"
+    asyncio.create_task(asyncio.to_thread(prewarm_common_phrases, profile))
     return {"whisper": res, "neural_tts": get_neural_tts_status()}
 
 
@@ -377,6 +390,7 @@ async def synthesize_tts_wav(request: NeuralTTSRequest):
             "X-Voice-Engine": str(meta.get("engine", "")),
             "X-Voice-Tier": str(meta.get("engine_tier", "")),
             "X-Voice-Profile": str(meta.get("profile", "")),
+            "X-Voice-Cache": str(meta.get("cache", "miss")),
             "Cache-Control": "no-store",
         },
     )
@@ -391,7 +405,7 @@ async def split_tts_chunks(request: NeuralTTSRequest):
 @router.post("/api/voice/transcribe-pcm")
 async def transcribe_pcm_upload(
     file: UploadFile = File(...),
-    model: str = "tiny.en",
+    model: str = DEFAULT_WHISPER_MODEL,
     hotwords: Optional[str] = None,
 ):
     """Fast in-memory WAV transcription using cached faster-whisper singleton."""
@@ -400,7 +414,14 @@ async def transcribe_pcm_upload(
         pcm, _ = decode_wav_to_float32(raw)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid WAV audio: {exc}")
-    res = await asyncio.to_thread(transcribe_pcm_sync, pcm, model, "en", hotwords)
+    res = await asyncio.to_thread(
+        transcribe_pcm_sync,
+        pcm,
+        model,
+        "en",
+        hotwords,
+        None if hotwords else DEFAULT_COMMAND_PROMPT,
+    )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Transcription failed"))
     return res
@@ -487,12 +508,13 @@ async def companion_audio_ws(websocket: WebSocket):
     await websocket.accept()
 
     mode = "idle"  # idle | wake_armed | listening_command
-    whisper_model = "tiny.en"
+    whisper_model = DEFAULT_WHISPER_MODEL
     speech_buf: List[np.ndarray] = []
+    pre_roll: deque = deque(maxlen=10)  # ~350-420ms ring buffer to avoid clipping initial syllables
     in_speech = False
     silence_frames = 0
     max_speech_samples = SAMPLE_RATE * 14  # cap single utterance at 14s
-    wake_max_samples = SAMPLE_RATE * 2.8   # cap wake-word burst at 2.8s
+    wake_max_samples = SAMPLE_RATE * 3.2   # cap wake-word burst at 3.2s
 
     def _current_noise_floor() -> float:
         st = wake_word_manager.get_status()
@@ -513,14 +535,25 @@ async def companion_audio_ws(websocket: WebSocket):
                 ctype = ctrl.get("type")
                 if ctype == "mode":
                     new_mode = ctrl.get("mode", "idle")
+                    if ctrl.get("whisper_model"):
+                        whisper_model = str(ctrl["whisper_model"])
+                    should_flush = ctrl.get("flush", True) is not False
                     # Flush any pending command when explicitly stopping listening
-                    if mode == "listening_command" and new_mode == "idle" and speech_buf:
+                    if should_flush and mode == "listening_command" and new_mode == "idle" and speech_buf:
                         pcm = np.concatenate(speech_buf)
                         speech_buf.clear()
+                        pre_roll.clear()
                         in_speech = False
                         silence_frames = 0
                         if pcm.size >= int(SAMPLE_RATE * 0.3):
-                            tr = await asyncio.to_thread(transcribe_pcm_sync, pcm, whisper_model)
+                            tr = await asyncio.to_thread(
+                                transcribe_pcm_sync,
+                                pcm,
+                                whisper_model,
+                                "en",
+                                None,
+                                DEFAULT_COMMAND_PROMPT,
+                            )
                             await websocket.send_json({
                                 "type": "transcript_final",
                                 "text": (tr.get("text") or "").strip(),
@@ -528,11 +561,10 @@ async def companion_audio_ws(websocket: WebSocket):
                             })
                     else:
                         speech_buf.clear()
+                        pre_roll.clear()
                         in_speech = False
                         silence_frames = 0
                     mode = new_mode
-                    if ctrl.get("whisper_model"):
-                        whisper_model = str(ctrl["whisper_model"])
                     await websocket.send_json({"type": "mode_ack", "mode": mode})
                 elif ctype == "ping":
                     await websocket.send_json({"type": "pong"})
@@ -547,19 +579,28 @@ async def companion_audio_ws(websocket: WebSocket):
                 continue
 
             rms = float(np.sqrt(np.mean(chunk ** 2)))
-            thresh = max(0.012, _current_noise_floor() * 2.1)
+            thresh = max(0.010, _current_noise_floor() * 1.9)
             chunk_ms = (chunk.size / float(SAMPLE_RATE)) * 1000.0
+            # Keep ~350ms of pre-roll frames before speech onset
+            target_pre = max(3, min(14, int(350.0 / max(chunk_ms, 20.0))))
+            if pre_roll.maxlen != target_pre:
+                pre_roll = deque(pre_roll, maxlen=target_pre)
             hangover_limit = max(3, int((550 if mode == "wake_armed" else 1050) / max(chunk_ms, 20.0)))
 
             if rms >= thresh:
                 if not in_speech:
                     in_speech = True
                     speech_buf.clear()
+                    if pre_roll:
+                        speech_buf.extend(pre_roll)
+                        pre_roll.clear()
                 speech_buf.append(chunk)
                 silence_frames = 0
             elif in_speech:
                 speech_buf.append(chunk)
                 silence_frames += 1
+            else:
+                pre_roll.append(chunk)
 
             total_samples = sum(c.size for c in speech_buf)
             cap = wake_max_samples if mode == "wake_armed" else max_speech_samples
@@ -568,6 +609,7 @@ async def companion_audio_ws(websocket: WebSocket):
             if ended:
                 pcm = np.concatenate(speech_buf)
                 speech_buf.clear()
+                pre_roll.clear()
                 in_speech = False
                 silence_frames = 0
 
@@ -587,13 +629,13 @@ async def companion_audio_ws(websocket: WebSocket):
                             "transcript": res.get("transcript"),
                         })
                 elif mode == "listening_command":
-                    prof = (wake_word_manager.get_status().get("profile") or {})
                     tr = await asyncio.to_thread(
                         transcribe_pcm_sync,
                         pcm,
                         whisper_model,
                         "en",
-                        prof.get("phrase"),
+                        None,
+                        DEFAULT_COMMAND_PROMPT,
                     )
                     text = (tr.get("text") or "").strip()
                     if text:

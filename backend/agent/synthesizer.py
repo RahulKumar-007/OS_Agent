@@ -56,10 +56,34 @@ class Synthesizer:
         """
         Process raw execution results through the LLM.
         """
+        # Skip expensive LLM post-processing for deterministic desktop action tools
+        steps = execution_report.get("steps", [])
+        _DIRECT_ACTION_TOOLS = {
+            "launch_app", "volume_control", "media_control",
+            "focus_window", "window_action", "desktop_notify",
+            "clipboard_write", "take_screenshot",
+        }
+        if steps and all(s.get("tool") in _DIRECT_ACTION_TOOLS for s in steps):
+            msgs = [s.get("message") or s.get("error") or "" for s in steps]
+            summary = " ".join(m for m in msgs if m).strip()
+            if not summary:
+                return self._action_response(execution_report)
+            return {
+                "success": True,
+                "synthesis": {
+                    "summary": summary,
+                    "filtered_data": None,
+                    "filters_applied": [],
+                    "total_results": 0,
+                    "notes": "",
+                },
+                "usage": {},
+            }
+
         # Check if any steps actually returned data
         has_data = any(
             step.get("data") is not None
-            for step in execution_report.get("steps", [])
+            for step in steps
         )
 
         if not has_data:
@@ -123,7 +147,7 @@ class Synthesizer:
             {"role": "user", "content": json.dumps(context, default=str)},
         ]
 
-        result = await self.llm.generate_json(messages, temperature=0.1)
+        result = await self.llm.generate_json(messages, temperature=0.1, max_tokens=512)
 
         if result.get("error"):
             return self._fallback_response(execution_report)

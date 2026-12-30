@@ -91,7 +91,7 @@ async def _execute_approved_plan(
             "report": report,
         }
 
-    if (plan.get("mode") or "").lower() == "gui":
+    if (plan.get("mode") or "").lower() == "gui" and not plan.get("fast_path") and plan.get("gui_state"):
         gui_res = await _resume_gui_after_approve(
             task_id=task_id,
             plan=plan,

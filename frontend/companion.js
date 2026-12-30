@@ -72,10 +72,11 @@
       voice_profile: "jarvis",
       speech_speed: 0.98,
       dsp_preset: "jarvis_studio",
-      whisper_model: "tiny.en",
+      whisper_model: "small",
       voice_muted: false,
       dnd: false,
-      auto_open_on_approval: true,
+      auto_open_on_approval: false,
+      show_text_alerts: false,
       auto_speak_completion: true,
       follow_up_window_sec: 12,
       approval_window_sec: 15,
@@ -103,10 +104,11 @@
 
   let conversationId = null;
   let executionMode = "auto";
-  let permissionMode = "ask_each";
+  let permissionMode = "allow_safe";
   let activeTaskId = null;
   let takeoverNotified = false;
   let streamingMsgIdx = -1;
+  let ttsStreamStarted = false;
 
   let chatWs = null;
   let reconnectTimer = null;
@@ -267,6 +269,9 @@
       }
       voice.returnToRestingMicMode();
     } else if (t === "user_message") {
+      if (ttsStreamStarted) { ttsStreamStarted = false; tts.stop(); }
+      streamingMsgIdx = -1;
+      activeTaskId = msg.task_id || activeTaskId;
       conversationId = msg.conversation_id || conversationId;
       dom.drawerConvTag.textContent = conversationId ? conversationId.slice(0, 8) : "Live";
       state.messages.push({ kind: "user", text: msg.message || "" });
@@ -274,7 +279,30 @@
     } else if (t === "status") {
       ui.setVisualStatus("thinking", msg.message || "Reasoning…");
     } else if (t === "chat_token") {
+      if (activeTaskId && msg.task_id && msg.task_id !== activeTaskId) return;
       ui.setVisualStatus("thinking", "Responding…");
+      if (!ttsStreamStarted && !state.config.dnd && !state.config.voice_muted) {
+        ttsStreamStarted = tts.startStream({
+          apiBase: API_BASE,
+          profile: state.config.voice_profile || "jarvis",
+          speed: state.config.speech_speed,
+          dsp_preset: state.config.dsp_preset,
+          onComplete: () => {
+            const fu = state.config.follow_up_window_sec || 12;
+            if (fu > 0 && state.aiVisualState !== "listening") {
+              voice.openListeningWindow(fu, "Listening for follow-up…");
+            } else {
+              voice.returnToRestingMicMode();
+            }
+          },
+        });
+        if (ttsStreamStarted) {
+          audioStream.setMode("idle", null, { flush: false });
+        }
+      }
+      if (ttsStreamStarted && msg.content) {
+        tts.pushStreamText(msg.content);
+      }
       if (streamingMsgIdx < 0 || !state.messages[streamingMsgIdx]) {
         state.messages.push({ kind: "agent", text: msg.content || "", streaming: true });
         streamingMsgIdx = state.messages.length - 1;
@@ -301,12 +329,23 @@
         ui.renderBadge();
       }
       const spoken = msg.spoken_summary || msg.reply || "";
-      voice.speakText(spoken, { followUpSec: state.config.follow_up_window_sec || 12 });
+      if (ttsStreamStarted) {
+        ttsStreamStarted = false;
+        tts.endStream(spoken);
+      } else {
+        voice.speakText(spoken, {
+          chime: msg.status === "failed" ? "alert" : null,
+          followUpSec: state.config.follow_up_window_sec || 12,
+        });
+      }
     } else if (t === "plan") {
       conversationId = msg.conversation_id || conversationId;
       activeTaskId = msg.task_id;
       state.messages.push({ kind: "plan", plan: msg.plan, taskId: msg.task_id });
       drawer.renderMessages();
+      if (msg.auto_approved && msg.task_id && msg.origin === "companion") {
+        approveTask(msg.task_id);
+      }
     } else if (t === "permission_required") {
       triggerPermissionAlert(msg.task_id, msg.plan, msg.spoken_prompt, true);
     } else if (t === "task_executing") {
@@ -371,6 +410,7 @@
     } else if (t === "rejected") {
       if (state.pendingAlert?.taskId === msg.task_id) dismissAlert();
       activeTaskId = null;
+      if (ttsStreamStarted) { ttsStreamStarted = false; tts.stop(); }
       if (streamingMsgIdx >= 0 && state.messages[streamingMsgIdx]) state.messages[streamingMsgIdx].streaming = false;
       streamingMsgIdx = -1;
       ui.setExecControlState(false, false);
@@ -380,6 +420,7 @@
       voice.returnToRestingMicMode();
     } else if (t === "cancelled") {
       activeTaskId = null;
+      if (ttsStreamStarted) { ttsStreamStarted = false; tts.stop(); }
       if (streamingMsgIdx >= 0 && state.messages[streamingMsgIdx]) state.messages[streamingMsgIdx].streaming = false;
       streamingMsgIdx = -1;
       ui.setExecControlState(false, false);
@@ -393,6 +434,7 @@
       voice.returnToRestingMicMode();
     } else if (t === "error") {
       activeTaskId = null;
+      if (ttsStreamStarted) { ttsStreamStarted = false; tts.stop(); }
       if (streamingMsgIdx >= 0 && state.messages[streamingMsgIdx]) state.messages[streamingMsgIdx].streaming = false;
       streamingMsgIdx = -1;
       ui.setExecControlState(false, false);
@@ -410,6 +452,19 @@
       clearInterval(alertCountdownTimer);
       alertCountdownTimer = null;
     }
+  }
+
+  function isVoiceModeActive() {
+    return !state.config.voice_muted && !state.config.dnd;
+  }
+
+  function shouldShowTextPopup(kind = "permission") {
+    // In active voice mode, keep interactions voice-first (orb/pill + TTS + mic).
+    // Respect auto_open_on_approval for permission cards and show_text_alerts for completion cards.
+    // When muted or in DND, always show the alert card so the user is never silently stuck.
+    if (!isVoiceModeActive()) return true;
+    if (kind === "permission") return Boolean(state.config.auto_open_on_approval);
+    return Boolean(state.config.show_text_alerts);
   }
 
   function triggerPermissionAlert(taskId, plan, spokenPrompt, shouldSpeak = true) {
@@ -478,12 +533,20 @@
     dom.alertActions.append(approveBtn, detailsBtn, rejectBtn);
     ui.renderBadge();
 
-    if (state.config.auto_open_on_approval !== false) {
+    if (shouldShowTextPopup("permission") && state.uiState !== "drawer") {
       ui.setUiState("alert");
     }
-    ui.setVisualStatus("alert", baseBody || "Permission required");
-    if (shouldSpeak && spokenPrompt) {
-      voice.speakText(spokenPrompt, {
+    const voiceHint = isHigh
+      ? (tier === "destructive" ? 'Say "confirm delete" or "cancel"' : 'Say "confirm execution" or "cancel"')
+      : 'Say "approve" or "cancel"';
+    ui.setVisualStatus("alert", isVoiceModeActive() ? voiceHint : (baseBody || "Permission required"));
+    if (shouldSpeak) {
+      const effectiveSpoken = spokenPrompt || (
+        isHigh
+          ? `Action requires confirmation: ${baseBody}. Say ${tier === "destructive" ? "confirm delete" : "confirm execution"} or cancel.`
+          : `Permission needed: ${baseBody}. Say approve or cancel.`
+      );
+      voice.speakText(effectiveSpoken, {
         chime: "alert",
         followUpSec: state.config.approval_window_sec || 15,
       });
@@ -528,17 +591,22 @@
     };
     dom.alertActions.appendChild(viewBtn);
 
-    if (state.uiState !== "drawer") {
+    if (shouldShowTextPopup("done") && state.uiState !== "drawer") {
       ui.setUiState("alert");
-      alertAutoDismissTimer = setTimeout(() => {
-        if (state.uiState === "alert" && state.pendingAlert?.kind === "done") {
-          dismissAlert();
-        }
-      }, 11000);
     }
+    if (isVoiceModeActive() && !isFailed) {
+      ui.setVisualStatus("idle", title);
+    } else if (isVoiceModeActive() && isFailed) {
+      ui.setVisualStatus("alert", summary || title);
+    }
+    alertAutoDismissTimer = setTimeout(() => {
+      if (state.pendingAlert?.taskId === taskId && state.pendingAlert?.kind === "done") {
+        dismissAlert();
+      }
+    }, 11000);
     if (state.config.auto_speak_completion !== false && spoken) {
       voice.speakText(spoken, {
-        chime: "done",
+        chime: isFailed ? "alert" : "done",
         followUpSec: state.config.follow_up_window_sec || 12,
       });
     }
@@ -612,13 +680,17 @@
         message: clean,
         conversation_id: conversationId,
         mode: executionMode || "auto",
-        permission_mode: permissionMode || "ask_each",
+        permission_mode: permissionMode || "allow_safe",
         origin: "companion",
       }));
       return;
     }
 
     const taskId = crypto?.randomUUID ? crypto.randomUUID() : `t-${Date.now()}`;
+    if (ttsStreamStarted) {
+      ttsStreamStarted = false;
+      tts.stop();
+    }
     activeTaskId = taskId;
     streamingMsgIdx = -1;
     state.messages.push({ kind: "user", text: clean });
@@ -632,7 +704,7 @@
         message: clean,
         conversation_id: conversationId,
         mode: executionMode || "auto",
-        permission_mode: permissionMode || "ask_each",
+        permission_mode: permissionMode || "allow_safe",
         stream: true,
         origin: "companion",
       }));
@@ -645,18 +717,34 @@
           message: clean,
           conversation_id: conversationId,
           mode: executionMode || "auto",
-          permission_mode: permissionMode || "ask_each",
+          permission_mode: permissionMode || "allow_safe",
         }),
       }).then((r) => r.json()).then((data) => {
         if (data.mode === "chat" || (data.mode === "gui" && data.status !== "awaiting_approval")) {
           if (data.status === "cancelled") {
             handleServerEvent({ type: "cancelled", task_id: taskId });
           } else {
-            handleServerEvent({ type: "chat_complete", task_id: taskId, conversation_id: data.conversation_id, reply: data.reply });
+            handleServerEvent({
+              type: "chat_complete",
+              task_id: taskId,
+              conversation_id: data.conversation_id,
+              reply: data.reply,
+              spoken_summary: data.spoken_summary,
+              status: data.status,
+            });
           }
         } else if (data.plan) {
-          handleServerEvent({ type: "plan", task_id: data.task_id, conversation_id: data.conversation_id, plan: data.plan });
-          triggerPermissionAlert(data.task_id, data.plan, data.plan.summary, true);
+          handleServerEvent({
+            type: "plan",
+            task_id: data.task_id,
+            conversation_id: data.conversation_id,
+            plan: data.plan,
+            auto_approved: Boolean(data.auto_approved),
+            origin: "companion",
+          });
+          if (!data.auto_approved) {
+            triggerPermissionAlert(data.task_id, data.plan, data.plan.summary, true);
+          }
         }
       }).catch(() => {});
     }
@@ -809,14 +897,16 @@
   };
 
   if (dom.drawerExecMode) {
+    dom.drawerExecMode.value = executionMode;
     dom.drawerExecMode.onchange = () => {
       executionMode = dom.drawerExecMode.value || "auto";
       window.aegisDesktop?.syncSharedState?.({ executionMode });
     };
   }
   if (dom.drawerPermMode) {
+    dom.drawerPermMode.value = permissionMode;
     dom.drawerPermMode.onchange = () => {
-      permissionMode = dom.drawerPermMode.value || "ask_each";
+      permissionMode = dom.drawerPermMode.value || "allow_safe";
       window.aegisDesktop?.syncSharedState?.({ permissionMode });
     };
   }
@@ -884,7 +974,7 @@
         state.wakePhrase = ww.profile?.phrase || "";
         dom.pillWakeTag.textContent = state.wakeWordEnrolled ? `"${state.wakePhrase}"` : "";
 
-        fetch(`${API_BASE}/api/voice/warmup?model=${encodeURIComponent(state.config.whisper_model || "tiny.en")}`, {
+        fetch(`${API_BASE}/api/voice/warmup?model=${encodeURIComponent(state.config.whisper_model || "small")}`, {
           method: "POST",
         }).catch(() => {});
 

@@ -49,7 +49,7 @@ window.AegisCompanion.createVoiceController = function createVoiceController(ctx
       return;
     }
     const prevMode = audioStream.mode;
-    audioStream.setMode("idle");
+    audioStream.setMode("idle", null, { flush: false });
     if (chime) tts.playChime(chime);
     ui.setVisualStatus("speaking", text);
 

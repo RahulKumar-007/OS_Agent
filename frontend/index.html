@@ -6,7 +6,7 @@
     <title>NetRunner — Autonomous OS Intelligence</title>
     <link rel="icon" type="image/svg+xml" href="/assets/aegis.svg" />
     <link rel="stylesheet" href="/vendor/xterm.css" />
-    <link rel="stylesheet" href="/styles.css?v=20261229" />
+    <link rel="stylesheet" href="/styles.css?v=20261230d" />
     <script defer src="/vendor/alpine.min.js"></script>
 </head>
 <body>
@@ -510,7 +510,7 @@
                                 </select>
                                 <select id="permissionMode" class="compact-select" title="Approval policy">
                                     <option value="ask_each">Ask each time</option>
-                                    <option value="allow_safe">Auto-run safe</option>
+                                    <option value="allow_safe" selected>Auto-run safe</option>
                                     <option value="allow_session">Auto-run all</option>
                                 </select>
                             </div>
@@ -880,10 +880,15 @@
                             </div>
                             <div class="form-stack">
                                 <div class="form-group"><label for="llmProvider">Provider</label><select id="llmProvider" class="app-select"><option value="lmstudio">LM Studio</option><option value="ollama">Ollama</option><option value="openai_compatible">OpenAI Compatible</option></select></div>
-                                <div class="form-group"><label for="llmBaseUrl">API Base URL</label><input type="text" id="llmBaseUrl" class="app-input" value="http://localhost:1234/v1" /></div>
-                                <div class="form-group"><label for="llmModel">Model Name</label><input type="text" id="llmModel" class="app-input" value="bonsai-27b" /></div>
-                                <div class="form-group"><label for="llmFastModel">Fast Model (Optional — GUI Steps &amp; Chat)</label><input type="text" id="llmFastModel" class="app-input" placeholder="Leave blank to use default model" /></div>
-                                <div class="form-group"><label for="llmVisionModel">Vision Model (Optional — Stub UI Fallback)</label><input type="text" id="llmVisionModel" class="app-input" placeholder="e.g. qwen2.5-vl-7b (optional)" /></div>
+                                <div class="form-group"><label for="llmBaseUrl">API Base URL</label><input type="text" id="llmBaseUrl" class="app-input" value="http://127.0.0.1:1234/v1" /></div>
+                                <div class="form-group"><label for="llmModel">Model Name (leave blank for Auto)</label><input type="text" id="llmModel" class="app-input" value="" placeholder="Auto-detect loaded model from LM Studio" /></div>
+                                <details class="form-group" style="opacity:0.85;">
+                                    <summary style="cursor:pointer;font-size:0.82rem;color:var(--text-secondary);">Advanced: optional per-role model overrides</summary>
+                                    <div class="form-stack" style="margin-top:8px;">
+                                        <div class="form-group"><label for="llmFastModel">Fast Model (Optional)</label><input type="text" id="llmFastModel" class="app-input" placeholder="Leave blank to use active model" /></div>
+                                        <div class="form-group"><label for="llmVisionModel">Vision Model (Optional)</label><input type="text" id="llmVisionModel" class="app-input" placeholder="Leave blank to use active model" /></div>
+                                    </div>
+                                </details>
                                 <div class="form-group">
                                     <label for="skydiveCursorSpeed">Skydive Cursor Speed</label>
                                     <select id="skydiveCursorSpeed" class="app-select">
@@ -933,6 +938,15 @@
                                             <option value="atlas">Atlas (US Studio — am_michael)</option>
                                             <option value="nova">Nova (Warm US — af_heart)</option>
                                             <option value="aria">Aria (Polished UK — bf_emma)</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="cmpWhisperModel">Speech Recognition Model (Whisper)</label>
+                                        <select id="cmpWhisperModel" class="app-select">
+                                            <option value="small" selected>Small — Multilingual (Best Accuracy, Recommended)</option>
+                                            <option value="base.en">Base.en — Fast English</option>
+                                            <option value="medium">Medium — Highest Accuracy (Slower / ~1.5 GB)</option>
+                                            <option value="tiny.en">Tiny.en — Fastest (Lower Accuracy)</option>
                                         </select>
                                     </div>
                                     <div class="form-group">
@@ -1412,16 +1426,16 @@
 
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/xterm-addon-fit.js"></script>
-<script src="/shared-client.js?v=20261206"></script>
+<script src="/shared-client.js?v=20261230b"></script>
 <script src="/assets/js/app/utils.js"></script>
-<script src="/alpine-components.js"></script>
+<script src="/alpine-components.js?v=20261230b"></script>
 <script src="/assets/js/app/system-monitor.js"></script>
 <script src="/assets/js/app/terminal.js"></script>
 <script src="/assets/js/app/explorer.js"></script>
 <script src="/assets/js/app/plugins.js"></script>
 <script src="/assets/js/app/voice-studio.js"></script>
-<script src="/assets/js/app/voice-companion.js"></script>
+<script src="/assets/js/app/voice-companion.js?v=20261230c"></script>
 <script src="/assets/js/app/background-mission.js?v=20261229"></script>
-<script src="/app.js"></script>
+<script src="/app.js?v=20261230d"></script>
 </body>
 </html>

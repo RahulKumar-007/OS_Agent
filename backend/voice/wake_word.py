@@ -31,8 +31,58 @@ SENSITIVITY_PRESETS = {
     "sensitive": {"acoustic_thresh": 0.54, "phonetic_thresh": 0.58},
 }
 
+DEFAULT_WHISPER_MODEL = "small"
+
 _whisper_lock = threading.Lock()
 _whisper_models: Dict[str, Any] = {}
+
+
+def _recommended_cpu_threads() -> int:
+    return min(8, max(4, (os.cpu_count() or 4) // 2))
+
+
+_HALLUCINATION_RE = re.compile(
+    r"^\s*(?:\[?(?:blank[_\s]?audio|silence|music|applause|laughter|inaudible)\]?|"
+    r"\((?:silence|music|applause|laughter|inaudible)\)|"
+    r"thank(?:s|\s+you)(?:\s+(?:so\s+much|very\s+much))?(?:\s+for\s+(?:watching|listening))?\.?|"
+    r"please\s+subscribe\.?|"
+    r"subtitles?\s+by\b.*|"
+    r"you\.?|"
+    r"[\s.,!?;:\-…]+)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _clean_transcript(text: str) -> str:
+    """Remove common Whisper silence hallucinations and excess whitespace."""
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if not cleaned:
+        return ""
+    # Strip inline Whisper artifacts like [BLANK_AUDIO] or (music)
+    cleaned = re.sub(
+        r"\[(?:blank[_\s]?audio|silence|music|applause|laughter|inaudible)\]|\((?:silence|music|applause|laughter|inaudible)\)",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or _HALLUCINATION_RE.match(cleaned):
+        return ""
+    return cleaned
+
+
+def _normalize_pcm_for_stt(pcm: np.ndarray) -> np.ndarray:
+    """Remove DC offset and gently boost very quiet speech without amplifying silence."""
+    arr = pcm.astype(np.float32, copy=True)
+    if arr.size == 0:
+        return arr
+    arr -= float(np.mean(arr))
+    peak = float(np.max(np.abs(arr)))
+    rms = float(np.sqrt(np.mean(arr ** 2)))
+    if rms >= 0.004 and 0.0 < peak < 0.25:
+        gain = min(0.6 / peak, 8.0)
+        arr = np.clip(arr * gain, -1.0, 1.0)
+    return arr
 
 
 def check_whisper_available() -> Tuple[bool, str]:
@@ -49,21 +99,26 @@ def check_whisper_available() -> Tuple[bool, str]:
     return False, ""
 
 
-def get_whisper_model(model_size: str = "tiny.en"):
+def get_whisper_model(model_size: str = DEFAULT_WHISPER_MODEL):
     """Load and cache faster_whisper.WhisperModel in memory."""
-    size = (model_size or "tiny.en").strip()
+    size = (model_size or DEFAULT_WHISPER_MODEL).strip()
     if size in _whisper_models:
         return _whisper_models[size]
     with _whisper_lock:
         if size in _whisper_models:
             return _whisper_models[size]
         from faster_whisper import WhisperModel
-        model = WhisperModel(size, device="cpu", compute_type="int8")
+        model = WhisperModel(
+            size,
+            device="cpu",
+            compute_type="int8",
+            cpu_threads=_recommended_cpu_threads(),
+        )
         _whisper_models[size] = model
         return model
 
 
-def warmup_whisper_sync(model_size: str = "tiny.en") -> Dict[str, Any]:
+def warmup_whisper_sync(model_size: str = DEFAULT_WHISPER_MODEL) -> Dict[str, Any]:
     avail, mod = check_whisper_available()
     if not avail:
         return {"warmed": False, "reason": "No Whisper engine installed"}
@@ -116,9 +171,10 @@ def float32_to_wav_bytes(pcm: np.ndarray, sr: int = SAMPLE_RATE) -> bytes:
 
 def transcribe_pcm_sync(
     pcm: np.ndarray,
-    model_size: str = "base.en",
+    model_size: str = DEFAULT_WHISPER_MODEL,
     language: Optional[str] = "en",
     hotwords: Optional[str] = None,
+    initial_prompt: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Transcribe 16kHz float32 audio directly from memory using cached Whisper."""
     avail, mod = check_whisper_available()
@@ -128,20 +184,32 @@ def transcribe_pcm_sync(
     if pcm.size < int(SAMPLE_RATE * 0.15):
         return {"success": True, "text": "", "language": language or "en", "duration_seconds": 0.0}
 
+    audio = _normalize_pcm_for_stt(pcm)
     try:
         if mod == "faster_whisper":
             model = get_whisper_model(model_size)
             kwargs: Dict[str, Any] = {
-                "beam_size": 3,
+                "beam_size": 5,
+                "temperature": 0.0,
+                "condition_on_previous_text": False,
+                "no_speech_threshold": 0.6,
                 "vad_filter": True,
+                "vad_parameters": {
+                    "threshold": 0.45,
+                    "min_silence_duration_ms": 500,
+                    "speech_pad_ms": 300,
+                },
                 "without_timestamps": True,
             }
             if language:
                 kwargs["language"] = language
             if hotwords:
                 kwargs["hotwords"] = hotwords
-            segments, info = model.transcribe(pcm.astype(np.float32), **kwargs)
-            text = " ".join(seg.text.strip() for seg in segments).strip()
+            if initial_prompt:
+                kwargs["initial_prompt"] = initial_prompt
+            segments, info = model.transcribe(audio, **kwargs)
+            raw_text = " ".join(seg.text.strip() for seg in segments).strip()
+            text = _clean_transcript(raw_text)
             return {
                 "success": True,
                 "text": text,
@@ -153,14 +221,19 @@ def transcribe_pcm_sync(
             import whisper
             import tempfile
             with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
-                tmp.write(float32_to_wav_bytes(pcm))
+                tmp.write(float32_to_wav_bytes(audio))
                 tmp_path = tmp.name
             try:
                 model = whisper.load_model(model_size.replace(".en", ""))
-                res = model.transcribe(tmp_path)
+                opts: Dict[str, Any] = {}
+                if language:
+                    opts["language"] = language
+                if initial_prompt:
+                    opts["initial_prompt"] = initial_prompt
+                res = model.transcribe(tmp_path, **opts)
                 return {
                     "success": True,
-                    "text": res["text"].strip(),
+                    "text": _clean_transcript(res["text"]),
                     "language": res.get("language", "en"),
                     "duration_seconds": round(len(pcm) / float(SAMPLE_RATE), 2),
                     "model": f"openai-whisper/{model_size}",
@@ -435,7 +508,7 @@ class WakeWordManager:
                 f.write(float32_to_wav_bytes(trimmed))
 
             # Harvest personalized Whisper transcription alias for this user's accent
-            tr = transcribe_pcm_sync(trimmed, model_size="tiny.en", hotwords=clean_phrase)
+            tr = transcribe_pcm_sync(trimmed, model_size=DEFAULT_WHISPER_MODEL, hotwords=clean_phrase)
             heard = (tr.get("text") or "").strip()
             if heard and _normalize_phrase(heard) and _normalize_phrase(heard) not in [
                 _normalize_phrase(a) for a in aliases
@@ -486,7 +559,7 @@ class WakeWordManager:
 
         noise_floor = float(prof.get("noise_floor", 0.008))
         trimmed = trim_speech(pcm, noise_floor=noise_floor)
-        if trimmed.size < int(SAMPLE_RATE * 0.25) or trimmed.size > int(SAMPLE_RATE * 3.0):
+        if trimmed.size < int(SAMPLE_RATE * 0.25) or trimmed.size > int(SAMPLE_RATE * 3.5):
             return {"detected": False, "reason": "No valid speech burst", "acoustic_score": 0.0, "phonetic_score": 0.0}
 
         feat = extract_log_mel(trimmed)
@@ -517,7 +590,7 @@ class WakeWordManager:
         whisper_ok = check_whisper_available()[0]
 
         if verify_phonetic and whisper_ok:
-            tr = transcribe_pcm_sync(trimmed, model_size="tiny.en", hotwords=prof["phrase"])
+            tr = transcribe_pcm_sync(trimmed, model_size=DEFAULT_WHISPER_MODEL, hotwords=prof["phrase"])
             transcript = (tr.get("text") or "").strip()
             candidates = [prof["phrase"]] + list(prof.get("aliases") or [])
             phonetic_score, matched_alias = _phonetic_similarity(transcript, candidates)

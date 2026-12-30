@@ -110,7 +110,7 @@ let sharedUiState = {
   micState: "idle",
   conversationId: null,
   executionMode: "auto",
-  permissionMode: "ask_each",
+  permissionMode: "allow_safe",
 };
 
 function getBoundsStorePath() {
@@ -183,8 +183,38 @@ function checkHealth() {
   });
 }
 
+function checkAuthToken() {
+  return new Promise((resolve) => {
+    const req = http.get(
+      `${APP_URL}/api/settings/llm`,
+      {
+        timeout: 3000,
+        headers: { Authorization: `Bearer ${SESSION_TOKEN}` },
+      },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode || 0);
+      }
+    );
+    req.on("error", () => resolve(0));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(0);
+    });
+  });
+}
+
 async function ensureBackend() {
-  if (await checkHealth()) return;
+  if (await checkHealth()) {
+    const authStatus = await checkAuthToken();
+    if (authStatus === 401 || authStatus === 403) {
+      throw new Error(
+        `An AEGIS backend is already running at ${APP_URL} with a different session API token.\n\n` +
+        `Stop the existing backend process and relaunch NetRunner, or start both with the same AEGIS_API_TOKEN.`
+      );
+    }
+    return;
+  }
 
   const pyExe = fs.existsSync(VENV_PY) ? VENV_PY : "python3";
   backendProc = spawn(

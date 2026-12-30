@@ -21,6 +21,9 @@ from api.chat.helpers import (
     _plan_uses_gui,
     _record_conversation_turn,
     _save_planned_task,
+    _try_execute_fast_path,
+    is_plan_auto_safe,
+    is_step_auto_safe,
 )
 from api.chat.schemas import _GUI_CONTROL_TOOLS, _active_tasks
 from api.deps import deps
@@ -182,7 +185,11 @@ async def _run_ws_react_loop(
         tname = dec.get("tool", "")
         targs = dec.get("args") or {}
         tier = _reg.get_risk_tier(tname)
-        if tier != RISK_READ_ONLY and perm_mode != "allow_session":
+        step_auto_safe = (
+            perm_mode == "allow_session"
+            or (perm_mode == "allow_safe" and is_step_auto_safe(tname, targs, _deps.policy_engine))
+        )
+        if not step_auto_safe:
             if used_gui:
                 await _hub.emit_overlay_clear(reason="awaiting_approval", task_id=task_id)
             plan = _deps.planner._validate_plan({
@@ -293,14 +300,29 @@ async def _run_ws_plan_flow(
 
     if plan_result["success"]:
         plan = plan_result["plan"]
+        # Zero-step plans (e.g. clarification questions) should respond directly without approval gates.
+        if not (plan.get("steps") or []):
+            reply = plan.get("summary") or "Could you clarify what you'd like me to do?"
+            record_turn = _facade("_record_conversation_turn", _record_conversation_turn)
+            await record_turn(conversation_id, "user", user_message, task_id=task_id)
+            await record_turn(conversation_id, "assistant", reply, task_id=task_id)
+            await _hub.broadcast({
+                "type": "chat_complete",
+                "task_id": task_id,
+                "conversation_id": conversation_id,
+                "reply": reply,
+                "spoken_summary": normalize_for_speech(reply, max_chars=360),
+                "origin": origin_client,
+            })
+            return
+
         await _save_planned_task(task_id, user_message, plan, conversation_id)
 
         backend_auto_approve = (
             perm_mode == "allow_session"
             or (
                 perm_mode == "allow_safe"
-                and not plan.get("has_destructive_steps")
-                and plan.get("max_risk_tier") == "read_only"
+                and is_plan_auto_safe(plan, _deps.policy_engine)
             )
         )
         spoken_prompt = build_prompt(plan)
@@ -359,6 +381,22 @@ async def _handle_ws_chat(websocket: WebSocket, msg: dict, client_type: str) -> 
     chat_handle = _rc.start_run(task_id, is_gui=(req_mode == "gui"))
 
     async def _handle_chat_msg():
+        # Sub-second deterministic fast-path for unambiguous single-step OS commands
+        # (strictly preserves PolicyEngine / approval gates for risky actions).
+        if req_mode in ("auto", "plan", "react", "gui"):
+            fp_res = await _try_execute_fast_path(
+                task_id=task_id,
+                user_message=user_message,
+                conversation_id=conversation_id,
+                perm_mode=perm_mode,
+                req_mode=req_mode,
+                origin_client=origin_client,
+                chat_handle=chat_handle,
+                emit_ws=True,
+            )
+            if fp_res is not None:
+                return
+
         if req_mode == "gui":
             await record_turn(conversation_id, "user", user_message, task_id=task_id)
             await run_gui(

@@ -108,12 +108,14 @@ DOMAIN_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "system": ("system", "cpu", "ram", "memory", "disk", "gpu", "metrics", "network", "port", "drive", "uptime", "hardware", "audit", "permission"),
     "desktop": (
         "window", "clipboard", "paste", "screenshot", "notify", "notification",
-        "desktop", "focus", "minimize", "maximize", "open", "mouse", "click",
+        "desktop", "focus", "minimize", "maximize", "open", "start", "mouse", "click",
         "move", "cursor", "drag", "type", "keyboard", "hotkey", "shortcut",
-        "key", "press", "scroll", "app", "launch", "application", "media",
-        "play", "pause", "volume", "mute", "audio", "sound", "display",
-        "monitor", "screen", "ui", "tree", "element", "button", "field",
-        "input", "textbox", "menu", "tab", "checkbox", "dialog", "gui",
+        "key", "press", "scroll", "app", "launch", "application", "browser",
+        "chrome", "chromium", "firefox", "brave", "edge", "calculator", "spotify",
+        "vlc", "discord", "slack", "telegram", "files", "nautilus", "settings",
+        "gimp", "blender", "media", "play", "pause", "volume", "mute", "audio",
+        "sound", "display", "monitor", "screen", "ui", "tree", "element", "button",
+        "field", "input", "textbox", "menu", "tab", "checkbox", "dialog", "gui",
         "accessibility", "atspi", "vision", "visual", "locate",
     ),
     "scheduler": ("schedule", "cron", "timer", "interval", "recurring", "remind", "job", "automate", "automation"),
@@ -322,12 +324,26 @@ class ToolRegistry:
                     score += 1.5
             domain_scores[dom] = score
 
+        wants_app_launch = bool(tokens & {"open", "launch", "start", "switch", "focus", "chrome", "chromium", "firefox", "brave", "edge", "browser", "spotify", "vlc", "calculator", "discord", "slack", "telegram", "settings"})
+        wants_media = bool(tokens & {"play", "pause", "resume", "next", "previous", "skip", "track", "song", "music", "media", "playback"})
+        wants_volume = bool(tokens & {"volume", "mute", "unmute", "louder", "quieter", "sound", "audio"})
+        wants_window = bool(tokens & {"window", "windows", "minimize", "maximize", "restore", "focus", "switch"})
+
         scored: List[Tuple[float, Tool]] = []
         for tool in enabled_tools:
             if include_core and tool.name in CORE_TOOL_NAMES:
                 continue
             dom = self._infer_domain(tool)
             score = domain_scores.get(dom, 0.0)
+
+            if wants_app_launch and tool.name in ("launch_app", "list_installed_apps", "focus_window"):
+                score += 18.0 if tool.name == "launch_app" else 10.0
+            if wants_media and tool.name == "media_control":
+                score += 18.0
+            if wants_volume and tool.name == "volume_control":
+                score += 18.0
+            if wants_window and tool.name in ("window_action", "focus_window", "list_windows", "get_active_window"):
+                score += 14.0
 
             name_tokens = set(tool.name.lower().split("_"))
             desc_tokens = set(re.findall(r"[a-z0-9_]{2,}", (tool.description or "").lower()))

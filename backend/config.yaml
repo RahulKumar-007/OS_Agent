@@ -1,11 +1,9 @@
 llm:
   provider: lmstudio
   base_url: http://127.0.0.1:1234/v1
-  model: deepseek-v4-pro-qwen3.5-4b-uncensored-heretic
+  model: ""
   temperature: 0.3
   max_tokens: 4096
-  fast_model: deepseek-v4-pro-qwen3.5-4b-uncensored-heretic
-  vision_model: deepseek-v4-pro-qwen3.5-4b-uncensored-heretic
 filesystem:
   allowed_paths:
   - '~'

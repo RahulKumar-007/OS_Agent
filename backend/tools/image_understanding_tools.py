@@ -153,7 +153,7 @@ Provide your description:"""
                         "mode": mode,
                         "detail_level": detail_level,
                         "vision_used": True,
-                        "model": vision_model or self.llm_client.model,
+                        "model": llm_res.get("model") or vision_model or getattr(self.llm_client, "_last_used_model", None) or self.llm_client.model,
                     },
                     message=f"Described image via vision model: {os.path.basename(path)}",
                     files_affected=[path],

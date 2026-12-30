@@ -137,7 +137,14 @@ async def lifespan(app: FastAPI):
             k: v for k, v in saved_llm.items()
             if v is not None or k in ("fast_model", "vision_model")
         })
-    print(f"✅ LLM client ready ({llm_client.provider}: {llm_client.model})")
+    if llm_client._is_auto_model(llm_client.model):
+        try:
+            detected = await llm_client.resolve_active_model(force_refresh=True)
+        except Exception:
+            detected = None
+        print(f"✅ LLM client ready ({llm_client.provider}: auto -> {detected or 'no model loaded'})")
+    else:
+        print(f"✅ LLM client ready ({llm_client.provider}: {llm_client.model})")
 
     # Inject LLM client into tools that need it
     semantic_tool = registry.get("semantic_search")

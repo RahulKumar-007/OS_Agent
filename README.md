@@ -1,90 +1,63 @@
-# AEGIS / NetRunner — Autonomous OS Intelligence
+# AEGIS / NetRunner
 
-**Local-first Linux desktop agent and OS workstation.**  
-Natural language → adaptive routing (`Chat`, `Plan & Approve`, `ReAct`, or `GUI`) → policy-enforced execution across files, documents, terminal, Knowledge Base, dev tools, and desktop workflows.
+<p align="center">
+  <img src="assets/aegis-flow.svg" alt="AEGIS Voice-First Companion to Background Mission Control Workflow" width="100%" />
+</p>
 
-Powered by any local OpenAI-compatible LLM (**LM Studio**, **Ollama**, **vLLM**). **100% local — no cloud telemetry.**
+**A local-first, voice-first Linux desktop companion and background agent.**  
+Speak a task (*"Summarize my resumes folder into a final report"*), let AEGIS slip into a minimal floating **background orb** while you keep working, and open **Mission Control** anytime to inspect its live **Thinking Trace**, approve sensitive actions, or read the generated Markdown report.
 
-https://github.com/user-attachments/assets/07e15044-990c-4bf5-a85f-23fc8e1a8d4e
+> **100% local · Zero cloud telemetry · Linux X11 desktop automation**
 
 ---
 
-## Why AEGIS?
+## Highlights
 
-| Capability | How It Works |
+| Feature | What It Does |
 | :--- | :--- |
-| **Dual-Mode Intent Router** | Pure questions stream directly via `fast_model`/`model`; actionable OS tasks route to **Plan & Approve**, an iterative **ReAct** loop (`observe → reason → act`), or **GUI** automation with mid-flight cancellation. |
-| **Top-K Tool Retrieval** | Selects the top ~16 relevant tools per query (out of 110+ registered tools) + `discover_tools` meta-tool, keeping prompts compact (~1.2K tokens) so 4B–27B local models stay fast and accurate. |
-| **Skydive-Inspired UI & Companion Mode** | Airy floating-glass workspace (`styles.css`), modular ES/Alpine frontend (`frontend/assets/js/`), and a draggable, always-on-top floating Companion pill/orb/drawer (`companion.css`, `Ctrl+Shift+A`) with custom **record-to-enroll wake word** and **Kokoro-82M** neural voice. |
-| **Safe-by-Design Execution** | Backend-enforced `risk_tier` gates, recursive `PolicyEngine` path/command validation (`allow` / `deny` / `read_only`), `127.0.0.1` + session bearer token auth, password/frame redaction, and transactional `undo_log` rollback. |
-| **Incremental Rust Modernization** | Strangler-fig Rust workspace (`rust/aegis-core`, `rust/aegis-server`, `rust/aegis-native`) paired with `backend/desktop/rust_bridge.py` for fast native primitives with graceful Python fallback. |
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    UI["Electron / Browser UI<br/>(Skydive Glass UI + xterm.js)"] <-->|"WS + REST<br/>Bearer Token Auth"| API["FastAPI Server<br/>(127.0.0.1:8000)"]
-    API --> Router["Intent Router<br/>(Chat / Plan / ReAct / GUI)"]
-    Router -->|"Top-K Tools"| LLM["Local LLM<br/>(LM Studio / Ollama)"]
-    Router --> Exec["Executor + PolicyEngine<br/>(Risk Tiers + Undo Log)"]
-    Exec --> Tools["110+ Async Tools<br/>(Files, Desktop X11/AT-SPI, KB, PTY, Git, Vision)"]
-    Exec --> Bridge["rust_bridge.py<br/>(aegis-native / Python fallback)"]
-    Rust["Rust Workspace<br/>(aegis-core, aegis-server, aegis-native)"] -.->|"Strangler-Fig"| API
-```
+| **Voice-First Companion (Skydive Style)** | Obsidian-glass floating pill & orb (`Ctrl+Shift+Space` / custom Log-Mel DTW wake word + `faster-whisper` + **Kokoro-82M** neural voice). |
+| **Background Delegation (`folder_report` & `agent_task`)** | Hand off folder summarization or multi-step OS tasks; the companion runs asynchronously in the background and alerts you when done or awaiting approval. |
+| **Mission Control & Thinking Trace** | Inspect live step-by-step reasoning, inline **Approve / Reject** controls, hardened Markdown report preview, cancellation, and startup stale-job recovery. |
+| **Fail-Closed Security** | `127.0.0.1` + session bearer token auth, fail-closed `PolicyEngine` (`allow` / `deny` / `read_only`), elevated click/type risk tiers, password redaction, SSRF guards, Electron IPC/redirect hardening, and transactional `undo_log`. |
+| **Desktop Control (X11 + AT-SPI + Vision)** | Deterministic AT-SPI accessibility traversal first, with cyan coordinate-grid (`draw_grid=True`) vision fallback and strict JSON output contract. |
+| **Zero-Swap Local LLM Setup** | Tuned for consumer GPUs (4 GB RTX 3050 Ti) via a unified `deepseek-v4-pro-qwen3.5-4b-uncensored-heretic` config — `reasoning_effort="none"` streaming with empty-stream fallback, and skipped HTTP 400 `json_object` retries on LM Studio. |
 
 ---
 
 ## Quick Start
 
-### 1. Setup
 ```bash
 git clone https://github.com/RahulKumar-007/OS_Agent.git
 cd OS_Agent
 ./setup.sh
-
-# Install Electron desktop shell dependencies (first time only)
 cd desktop && npm install && cd ..
 ```
 
-### 2. Start a Local LLM
-- **LM Studio:** Load a model → Start Local Server (`http://localhost:1234/v1`)
-- **Ollama:** `ollama serve` (`http://localhost:11434/v1`)
-
-Configure provider/models in `backend/config.yaml` or **Settings** in the UI (persisted to SQLite & YAML).
-
-### 3. Launch AEGIS
-- **Desktop App (Recommended):**
-  ```bash
-  ./launch.sh
-  ```
-  Starts the FastAPI backend on `127.0.0.1:8000`, injects a per-session bearer token via Electron IPC, and opens the frameless desktop window.
-
-- **Standalone Backend + Browser:**
-  ```bash
-  cd backend && venv/bin/python main.py
-  ```
-  Open the tokenized `http://127.0.0.1:8000/#token=...` URL printed at startup.
+1. **Start LM Studio** (or Ollama/vLLM) on `http://127.0.0.1:1234/v1` with your model loaded (configured in [`backend/config.yaml`](backend/config.yaml)).
+2. **Launch the desktop app:**
+   ```bash
+   ./launch.sh
+   ```
+   Or run the backend standalone:
+   ```bash
+   cd backend && venv/bin/python main.py
+   ```
+   Open the tokenized `http://127.0.0.1:8000/#token=...` URL printed at startup.
 
 ---
 
-## Core Capabilities
+## Architecture
 
-- **Files & Targeted Editing:** Browse, search, compress/extract (Zip/Tar-Slip guarded), deduplicate, batch organize, `patch_file` (exact search/replace + unified diff + undo), and streaming **AES-256-GCM** file encryption.
-- **Desktop GUI Automation (X11 & AT-SPI):** Modular `backend/desktop/x11/` (`driver`, `mouse`, `keyboard`, `window`, `backend`) and `backend/desktop/atspi/` (`bridge`, `traversal`, `matching`, `actions`, `worker`, `framing`) packages with element caching, six-clock latency telemetry, `doctor.py` diagnostics, and vision fallback.
-- **Document & Vision AI:** Extract/summarize/explain PDF, DOCX, XLSX, PPTX, and OCR images (`pytesseract`); multimodal `describe_image` via configured `vision_model` with OCR fallback.
-- **Knowledge Base & Persistent Memory:** FTS5-backed Markdown notes (`kb_*` tools) and persistent key-value memory (`memory_*` tools) directly accessible to the agent.
-- **Developer & System Tools:** Interactive PTY shell (`xterm.js`), Git workflow tools, Docker/VS Code/SQLite/HTTP (SSRF-guarded) plugins, `psutil` + `nvidia-smi` telemetry, and SQLite cron/interval Task Scheduler.
-- **Companion Mode & Neural Voice:** Floating desktop companion (Orb / Voice Pill / Thread Drawer / Wake-Up Alerts) with `Ctrl+Shift+Space` Push-to-Talk, **custom record-to-enroll wake word** (Log-Mel DTW + cached `faster-whisper`), **Kokoro-82M ONNX** assistant voice, and risk-gated voice approvals.
-
----
-
-## Security Model
-
-- **Network & Auth:** Binds `127.0.0.1:8000` by default; `/api/*`, `/ws`, and `/ws/terminal` require a per-session bearer token (`AEGIS_API_TOKEN` or auto-generated at startup).
-- **Policy Engine:** Configure `allowed_paths`, `denied_paths`, and `read_only_paths` in `backend/config.yaml` or the **Permissions** view. Deny rules always take priority across agent tools, direct file/plugin REST routes, and `aegis-core` policy checks.
-- **Backend Approval Tiers:** `allow_safe` auto-runs strictly `read_only` plans; `system_mutation` and `destructive` steps always require explicit user approval.
+```text
+Voice Pill / Orb (companion.html) ──┐
+                                    ├──► FastAPI (127.0.0.1:8000, Bearer Auth)
+Mission Control (index.html) ───────┘         │
+                                              ├── BackgroundRunner (folder_report / agent_task)
+                                              ├── Intent Router (Chat / Plan / ReAct / GUI)
+                                              ├── PolicyEngine (fail-closed) + Risk Gates + Undo Log
+                                              ├── LLMClient (LM Studio / Ollama, unified 4B config)
+                                              └── 128 Tools + X11/AT-SPI + Kokoro TTS + FTS5 KB
+```
 
 ---
 
@@ -92,80 +65,50 @@ Configure provider/models in `backend/config.yaml` or **Settings** in the UI (pe
 
 ```text
 OS_Agent/
+├── assets/aegis-flow.svg       # Animated workflow diagram
 ├── backend/
-│   ├── agent/              # Intent router, Top-K planner, ReAct, decider, run_controller, synthesizer
-│   ├── api/
-│   │   ├── chat/           # Modularized chat routes (http_routes, ws_routes, terminal_ws, gui_loop, execution, schemas, helpers)
-│   │   └── *.py            # Modular FastAPI REST routers & EventHub
-│   ├── desktop/
-│   │   ├── x11/            # Modular X11 input/window driver (backend, driver, mouse, keyboard, window, constants)
-│   │   ├── atspi/          # Modular AT-SPI accessibility bridge (bridge, traversal, matching, actions, worker, framing)
-│   │   ├── rust_bridge.py  # Native bridge to aegis-native with pure-Python fallback
-│   │   └── *.py            # App profiles, element cache, telemetry, doctor diagnostics, vision locator
-│   ├── voice/              # Neural TTS (Kokoro ONNX + DSP) & custom Wake Word engine
-│   ├── tools/              # 110+ async tools + shared helpers
-│   ├── permissions/        # PolicyEngine (allow / deny / read_only)
-│   ├── indexing/           # Bounded FTS5 indexer + watchdog live updates
-│   ├── knowledge/          # Markdown + FTS5 Knowledge Base
-│   ├── scheduler/          # SQLite cron/interval/manual job runner
-│   ├── terminal/           # PTY session manager
-│   ├── llm/                # Pooled OpenAI-compatible async LLM client
-│   ├── tests/              # pytest & unittest test suite
-│   ├── auth.py             # Constant-time bearer token verification
-│   ├── config.yaml         # LLM, filesystem policy & server config
-│   └── main.py             # FastAPI entry point & lifespan
-├── frontend/
-│   ├── assets/js/
-│   │   ├── app/            # Modular workspace panels (explorer, plugins, system-monitor, terminal, voice-companion, voice-studio, utils)
-│   │   └── companion/      # Modular companion UI (drawer, ui-state, voice)
-│   ├── styles.css          # Skydive-inspired floating-glass workspace styles
-│   ├── companion.css       # Floating companion pill/orb/drawer styles
-│   ├── overlay.css         # HUD overlay styles
-│   └── *.html / *.js       # Alpine.js + xterm.js SPA, Companion, and Overlay entry points
-├── rust/
-│   ├── aegis-core/         # Shared config schemas, structured errors, and PolicyEngine
-│   ├── aegis-server/       # Axum + Tokio HTTP API gateway (/health, /api/rust/status)
-│   ├── aegis-native/       # Fast native CLI/JSON-RPC primitives (ping, interpolate-cursor, check-path)
-│   ├── Cargo.toml          # Rust workspace manifest
-│   └── README.md           # Strangler-fig modernization plan & commands
-├── desktop/                # Electron shell, Companion window, System Tray & hotkeys
-├── .github/workflows/
-│   └── ci.yml              # GitHub Actions CI (backend, frontend, rust)
-├── launch.sh               # Electron desktop launcher
-└── setup.sh                # Environment & dependency setup
+│   ├── agent/                  # BackgroundRunner, planner, executor, decider, synthesizer
+│   ├── api/                    # FastAPI routers (background, chat/ws, files, plugins, system, voice)
+│   ├── desktop/                # X11 input, AT-SPI bridge, vision_locator (draw_grid=True), doctor
+│   ├── llm/client.py           # OpenAI-compat client (reasoning_effort, stream fallback, LM Studio fast-path)
+│   ├── permissions/policy.py   # Fail-closed PolicyEngine & GUI guardrails
+│   ├── tools/                  # 128 concrete async tools (files, docs, git, docker, web, desktop, KB)
+│   ├── voice/                  # Log-Mel DTW wake word + Kokoro-82M ONNX TTS
+│   └── tests/                  # pytest suite (324 passing)
+├── desktop/                    # Electron shell, tray, global shortcuts, IPC & navigation guards
+├── frontend/                   # Obsidian-glass Companion (pill/orb/drawer) & Mission Control SPA
+├── rust/                       # Experimental Rust workspace (aegis-core, aegis-server, aegis-native)
+├── LIVE_TEST_REPORT.md         # Live LM Studio probe logs & root-cause analysis
+├── UNIFIED_MODEL_BENCHMARK_REPORT.md  # Latency benchmark & bottleneck report
+└── YC_INTERVIEW_FEEDBACK.md    # Technical due-diligence audit & roadmap
 ```
 
 ---
 
-## Testing & CI
+## Benchmarks & Verification
 
-### Backend (Python)
+Verified live against `deepseek-v4-pro-qwen3.5-4b-uncensored-heretic` on LM Studio (4 GB RTX 3050 Ti):
+
+- **Health check:** `18.9 ms` · **Chat (`reasoning_effort="none"`):** `169.8 ms` · **Native tool call:** `1,019 ms`
+- **Structured JSON (`generate_json`):** `1,456 ms` (no wasted HTTP 400 retry) · **Embeddings (768-dim):** `1,361 ms`
+- **Streaming (`stream_chat`):** streams live tokens with automatic non-streaming fallback
+- **End-to-end `folder_report`:** summarized 2 resumes into a saved Markdown report in `39.7 s` (`9` thinking steps)
+
 ```bash
-# Run pytest suite
-PYTHONPATH=backend backend/venv/bin/python -m pytest backend/tests -v
+# Backend tests (324 passed)
+PYTHONPATH=backend backend/venv/bin/python -m pytest backend/tests -q
 
-# Run unittest discovery
-PYTHONPATH=backend backend/venv/bin/python -m unittest discover -s backend/tests -p "test_*.py" -v
+# Frontend & Electron JS syntax checks (18/18 OK)
+find frontend desktop -name '*.js' -not -path '*/node_modules/*' -not -path '*/vendor/*' -print0 | xargs -0 -n1 node --check
 ```
 
-### Frontend (JavaScript)
-```bash
-node --check frontend/app.js
-```
+---
 
-### Rust Workspace
-```bash
-cd rust
-cargo fmt --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-```
+## Current Limitations
 
-### GitHub Actions CI
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push and pull request across three jobs:
-- **`backend`**: `compileall` syntax check, `ruff check` lint, `pytest`, and `unittest` discovery on Python 3.12.
-- **`frontend`**: `node --check` syntax verification on Node.js 20.
-- **`rust`**: `cargo fmt --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace`.
+- **Linux / X11 first:** Input automation uses `libX11` / `libXtst` + AT-SPI; Wayland is limited to XWayland windows.
+- **Vision fallback:** High-contrast UI buttons work reliably, but low-contrast/tiny controls can still miss — AT-SPI stays primary.
+- **Rust workspace:** Experimental (`aegis-core` / `aegis-server` / `aegis-native`) and not yet wired into the production Python runtime.
 
 ---
 
